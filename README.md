@@ -54,17 +54,26 @@ The application supports two types of users: Administrator and Normal User.
 
 ## 6. Project Structure
 
-The application will progressively be organized into:
+The project separates reusable code and responsibilities under `src/`, while
+images and fonts are stored under `assets/`:
 
 ```text
+assets/
+├── fonts/
+└── images/
 src/
 ├── components/
 ├── screens/
 ├── navigation/
 ├── database/
 ├── services/
-└── styles/
+├── context/
+├── hooks/
+├── constants/
+└── utils/
 ```
+
+See [src/README.md](src/README.md) for the responsibility of each directory.
 
 ## 7. Installation and Execution
 
