@@ -1,31 +1,30 @@
 import {
-  Alert,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   View,
   useWindowDimensions,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import BrandLogo from '../components/BrandLogo';
 import PrimaryButton from '../components/PrimaryButton';
 import WelcomeIllustration from '../components/WelcomeIllustration';
 
-export default function WelcomeScreen() {
+export default function WelcomeScreen({ navigation }) {
   const { height } = useWindowDimensions();
   const illustrationHeight = Math.min(250, Math.max(180, height * 0.28));
 
   const handleGetStarted = () => {
-    Alert.alert('Welcome to Taskly', 'The onboarding flow is coming soon.');
+    navigation.navigate('Register');
   };
 
   const handleLogIn = () => {
-    Alert.alert('Log in', 'Sign-in is coming soon.');
+    navigation.navigate('Login');
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView edges={['top', 'bottom']} style={styles.safeArea}>
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
