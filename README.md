@@ -1,119 +1,105 @@
-# Task Manager – React Native
+# TaskManagerRN
 
-## 1. Project Description
+TaskManagerRN is an Expo-managed React Native mobile application for organizing personal tasks. It is being developed in JavaScript with React Navigation. The current application contains Welcome, Login, and Register interface prototypes; authentication and task workflows are not functional yet.
 
-Task Manager is a mobile application developed using React Native and Expo. It helps users organize, manage, and track their daily tasks.
+## Objectives and agreed scope
 
-The application supports two types of users: Administrator and Normal User.
+The initial product is an offline-first task manager. It is intended to support personal task organization, categories, projects, deadlines, reminders, task history, and a limited administrator overview. Data is intended to remain on the device in the initial version. There is no remote backend or cloud synchronization in the agreed scope.
 
-## 2. Project Objectives
+The agreed persistence direction is AsyncStorage with JSON records and dedicated persistence modules. AsyncStorage is a local key-value store, not a relational SQL database. It does not provide relational queries or server-side access control.
 
-- Organize daily tasks.
-- Create, update, delete, and complete tasks.
-- Organize tasks into categories.
-- Set deadlines and reminders.
-- Allow administrators to manage users and categories.
-- Store application data in a database.
+## Roles and permissions
 
-## 3. User Roles
+- **Regular User:** may manage their own tasks, personal categories, projects, and reminders. A task belongs to one user, one category, and optionally one project.
+- **Administrator:** may monitor registered users and view aggregate application statistics. The administrator cannot view personal task details, impersonate users, or manage their tasks.
+- **System categories:** predefined global categories are available to all users and cannot be changed by regular users. Personal categories belong to their creator.
 
-### Administrator
-- Log in to the application.
-- Manage user accounts.
-- Manage task categories.
-- View application tasks.
+Task priority is Low, Medium, or High and defaults to Medium. Deadlines are optional and include a date and time. Overdue is derived when an incomplete task's deadline has passed; it is not a stored status. Completed tasks remain in completion history. Deletion is intended to use recoverable trash/soft deletion. Tasks may have zero or more reminders. Reminders are intended to support in-app presentation and local device notifications, with graceful handling of notification permission and scheduling failures. Recurring tasks are outside the initial scope.
 
-### Normal User
-- Register and log in.
-- Create tasks.
-- Modify and delete personal tasks.
-- Assign categories to tasks.
-- Set deadlines and reminders.
-- Mark tasks as completed.
+## Main functional areas
 
-## 4. Main Features
+The target application areas are account entry and role-aware navigation, personal task management, categories, projects/folders, deadlines and reminders, completion history and recoverable trash, and an administrator overview with aggregate statistics. These describe agreed scope, not completed features.
 
-- User authentication.
-- Task management (CRUD).
-- Category management.
-- Task status tracking.
-- Reminders and notifications.
-- Local database persistence.
-- Dashboard and task statistics.
+## Technology stack
 
-## 5. Technologies
+Verified from `package.json`:
 
-- React Native
-- Expo
+- Expo `^58.0.23`, React Native `0.88.1`, React `19.3.0`
 - JavaScript
-- React Navigation
-- SQLite (expo-sqlite)
-- Expo Notifications
-- Git and GitHub
-- Visual Studio Code
+- React Navigation `^7.5.1` and `@react-navigation/native-stack` `^7.21.0`
+- `expo-status-bar`, `react-native-safe-area-context`, and `react-native-screens`
+- npm, indicated by the checked-in `package-lock.json`
 
-## 6. Project Structure
+AsyncStorage, SQLite, and notification packages are not currently listed as dependencies. Their future use must be reflected in dependencies only when deliberately implemented.
 
-The project separates reusable code and responsibilities under `src/`, while
-images and fonts are stored under `assets/`:
+## Target architecture and folders
 
-```text
-assets/
-├── fonts/
-└── images/
-src/
-├── components/
-├── screens/
-├── navigation/
-├── database/
-├── services/
-├── context/
-├── hooks/
-├── constants/
-└── utils/
-```
+`App.js` currently sets up the safe area provider, status bar, navigation container, and native stack. The target folder responsibilities are:
 
-See [src/README.md](src/README.md) for the responsibility of each directory.
+| Location | Responsibility |
+| --- | --- |
+| `src/navigation/` | React Navigation setup and route definitions. |
+| `src/screens/` | Screen-level presentation and interaction. |
+| `src/components/` | Shared interface components. |
+| `src/database/` | Persistence-specific code, including AsyncStorage record operations. |
+| `src/services/` | Application operations and integrations, including ownership checks. |
+| `src/context/` | Shared application state providers. |
+| `src/hooks/` | Reusable hooks. |
+| `src/constants/` | Shared fixed values. |
+| `src/utils/` | Helpers independent of infrastructure. |
+| `assets/images/` | Static image assets. |
+| `assets/fonts/` | Font assets. |
+| `docs/` | Architecture and project decision records. |
 
-## 7. Installation and Execution
+These directories describe responsibilities; they do not imply that the corresponding modules or features already exist. See [src/README.md](src/README.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-### Prerequisites
-- Node.js
-- npm
-- Expo Go
-- Visual Studio Code
+## Current implementation status
 
-### Installation
+Implemented: Expo application bootstrap, safe-area and status-bar setup, a React Navigation native stack, and Welcome, Login, and Register UI prototypes with shared visual components.
+
+Not implemented: functional authentication or authorization, user roles, persistence, task/category/project management, notifications, administrator monitoring, or task statistics. No authentication security or data persistence behavior should be inferred from the prototype screens.
+
+## Installation and startup
+
+Prerequisites: Node.js/npm and an Expo-compatible device, emulator, or web browser.
 
 ```bash
 npm install
-```
-
-### Start the application
-
-```bash
 npx expo start
 ```
 
-Scan the QR code using Expo Go to launch the application.
+Use the Expo CLI's displayed options or QR code to open the app on a supported target.
 
-## 8. Development Plan
+## Development commands
 
-1. Environment setup and project configuration.
-2. React Native components and JSX.
-3. Styling and event handling.
-4. Application screens.
-5. Navigation between screens.
-6. Database integration.
-7. Authentication and user roles.
-8. Task management.
-9. Reminders and notifications.
-10. Testing and final documentation.
+The following scripts are defined in `package.json`:
 
-## 9. Project Status
+```bash
+npm start       # Expo development server
+npm run android # Start on Android
+npm run ios     # Start on iOS
+npm run web     # Start on web
+```
 
-Initial development phase – Environment configured and project initialized.
+No lint, typecheck, or test scripts are currently defined. For a new Expo-compatible package, use `npx expo install <package>` and consult documentation for the installed Expo SDK major version first.
 
-## 10. Author
+## Git workflow
 
-Student mini-project – Mobile Application Development.
+Work on a focused branch, make small commits with descriptive messages when a commit is requested, and review `git diff` before proposing changes. Do not commit, push, merge, or create pull requests without an explicit request. Follow the milestone scope in the task and do not expand it without approval.
+
+## Milestone roadmap
+
+1. **M1 — Architecture and repository foundation:** document scope, conventions, architecture, and decisions.
+2. **M2 — Application foundation:** implement agreed state and persistence foundations after design validation.
+3. **M3 — Authentication and role-aware navigation:** implement account flows and role boundaries.
+4. **M4 — Personal organization:** implement task, category, project, history, and trash workflows.
+5. **M5 — Reminders and administrator overview:** add local reminders/notifications and aggregate monitoring.
+6. **M6 — Verification and release preparation:** validate cross-platform behavior, limitations, and final documentation.
+
+This roadmap is a plan, not a status report.
+
+## Known limitations and security
+
+The current UI prototypes do not persist data or authenticate users. AsyncStorage has not yet been added. When used, it will store local JSON key-value data and will not provide relational database features, multi-device synchronization, or server-side authorization. Local role checks and locally stored data are not equivalent to server-enforced authorization. Never store plaintext passwords or secrets, and do not describe this design as production-grade authentication security. Device access, backups, and platform storage behavior also affect the privacy of local data.
+
+The supplied formal design report may describe a different architecture or permission model. Those differences are recorded in [docs/DECISIONS.md](docs/DECISIONS.md) for instructor validation before final academic submission.
