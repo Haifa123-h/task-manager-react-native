@@ -1,41 +1,37 @@
-This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
+# Repository guidance
 
-## Expo has changed — do not trust your training data
+This is an Expo-managed React Native application written in JavaScript. Prioritize mobile-first patterns, performance, and cross-platform compatibility. Inspect existing code before modifying it and preserve working behavior. Keep changes small, coherent, and maintainable. Do not expand the scope of a milestone without approval.
 
-Expo ships breaking changes every SDK release. APIs you remember are likely renamed, moved, or removed. Before writing any code that touches an Expo, EAS, or React Native API:
+## Architecture conventions
 
-1. Read the major version of the `expo` package in `package.json`.
-2. Fetch the matching versioned docs: `https://docs.expo.dev/versions/v<major>.0.0/`
-3. For anything else, fetch https://docs.expo.dev/llms.txt — an index of all Expo docs with corrections to common LLM misconceptions. Follow its links to the specific page you need; never answer from memory.
+- Keep React Navigation unless an explicit architecture decision changes it.
+- Put navigation setup and route definitions in `src/navigation/`.
+- Put screens in `src/screens/` and shared UI in `src/components/`.
+- Put persistence-specific code in `src/database/`.
+- Put application operations and integrations in `src/services/`.
+- Put shared state providers in `src/context/`, reusable hooks in `src/hooks/`, and shared fixed values in `src/constants/`.
+- Put infrastructure-independent helpers in `src/utils/`.
+- Put static images in `assets/images/` and fonts in `assets/fonts/`.
+- Keep presentation separate from persistence and business logic.
+- Enforce user ownership in application operations. Validate inputs and handle asynchronous errors; never silently swallow persistence errors.
 
-## Commands
+These folders express responsibilities. Their presence does not mean related features are implemented.
 
-Use `bunx` instead of `npx` if the project uses bun (`bun.lock` present).
+## Expo and dependencies
 
-```bash
-npx expo install <package>  # ALWAYS use instead of npm/yarn/pnpm/bun add — resolves SDK-compatible versions
-npx expo start              # start the dev server
-npx expo lint               # lint
-npx tsc --noEmit            # typecheck
-npx expo-doctor             # diagnose dependency and config issues
-npx expo install --fix      # fix incompatible package versions
-```
+Before modifying code that uses Expo, EAS, or React Native APIs:
 
-Run lint and typecheck before declaring any task done.
+1. Read the Expo SDK major version from `package.json`.
+2. Consult `https://docs.expo.dev/versions/v<major>.0.0/`.
+3. Consult `https://docs.expo.dev/llms.txt` when necessary.
+4. Use documentation matching the installed SDK.
 
-## Navigation & Routing
+Do not introduce dependencies without justification. For Expo-compatible packages, use `npx expo install <package>` so the version is compatible with the installed SDK. The repository currently uses npm (`package-lock.json`).
 
-- Use **Expo Router** for all navigation. Routes live in `src/app/` — every file there is a screen, `_layout.tsx` files define navigators. Keep non-route code (components, hooks, utils) outside `src/app/`.
-- Import `Link`, `router`, and `useLocalSearchParams` from `expo-router`.
-- Docs: https://docs.expo.dev/router/introduction.md
+## Data and security
 
-## Building with EAS
+The agreed initial persistence direction is local JSON records in AsyncStorage, with dedicated persistence modules. Treat local role checks and local data as distinct from server-enforced authorization. Never store plaintext passwords or secrets, and never claim production-grade authentication security without an appropriate design and implementation.
 
-Use EAS to build, sign, and submit the app in the cloud (`eas build`, `eas submit`) and to ship over-the-air updates (`eas update`) — no local Xcode or Android Studio required. Run EAS CLI as `bunx eas-cli <command>` in Bun projects, or `npx eas-cli@latest <command>` otherwise; substitute that for bare `eas` in docs examples.
-Docs: https://docs.expo.dev/eas/index.md
+## Verification and Git
 
-## Rules
-
-- If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
-- Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
-- Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
+Run relevant verification commands after changes. Check `package.json` for available scripts; do not claim unavailable lint, typecheck, or test commands exist. Never commit, push, merge, or create pull requests unless the user explicitly asks.

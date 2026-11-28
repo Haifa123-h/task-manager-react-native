@@ -1,0 +1,60 @@
+# Target Architecture
+
+This document describes the agreed direction for future implementation. It does not assert that proposed modules or product features already exist. Current implementation status is summarized in the repository [README](../README.md).
+
+## Overall architecture and responsibilities
+
+The application is an Expo-managed JavaScript React Native app. It uses React Navigation, with navigation definitions separated from screens. The intended dependency flow is: screens and shared components present state and collect input; application services validate and apply business rules; persistence modules read and write local records. Shared context/providers and hooks may expose state and reusable behavior to screens. Utility helpers should remain independent of infrastructure.
+
+- `src/navigation/`: navigation containers, navigators, and route definitions.
+- `src/screens/`: screen-level presentation and interaction.
+- `src/components/`: reusable interface elements.
+- `src/services/`: application operations, business rules, ownership checks, and integrations.
+- `src/database/`: persistence-specific storage and CRUD modules.
+- `src/context/`, `src/hooks/`: shared state and reusable hooks.
+- `src/constants/`, `src/utils/`: shared fixed values and infrastructure-independent helpers.
+- `assets/images/`, `assets/fonts/`: static images and fonts.
+
+## Startup flow
+
+Currently, Expo loads `index.js`, which registers `App` via `registerRootComponent`. `App.js` provides safe-area context and the status bar, then mounts a React Navigation `NavigationContainer` around a native stack with Welcome, Login, and Register routes. This startup and navigation are implemented. Future initialization of persisted session or user data is not implemented and should be designed explicitly before it is added.
+
+## React Navigation and role-aware navigation target
+
+React Navigation remains the navigation library unless an explicit architecture decision changes it. Navigation setup and route definitions belong in `src/navigation/`; screens belong in `src/screens/`.
+
+The target is to present account-entry routes while signed out and role-appropriate application routes after a user is identified. Regular users should reach only their personal task-management area. Administrators should reach user monitoring and aggregate statistics. Route visibility is a user-interface boundary, not a security boundary: application operations must also validate ownership and permissions. Neither target authentication nor role-aware navigation is implemented today.
+
+## Roles and boundaries
+
+There are two agreed roles: Administrator and regular User. A regular user may manage only their own tasks, personal categories, projects, and reminders. Global predefined system categories are shared and cannot be modified by regular users. An administrator may monitor registered users and view aggregate application statistics, but cannot view personal task details, impersonate users, or manage their tasks. These rules must be applied in application operations, not only by hiding screens.
+
+## Services and persistence
+
+Application services are responsible for input validation, business rules, authorization/ownership checks, and coordinating persistence or integrations. Screens should not contain storage-specific behavior. Persistence modules in `src/database/` are responsible for storage access, record validation at the persistence boundary as appropriate, identifiers, and CRUD operations. They must report failures to callers rather than silently swallowing them.
+
+The agreed initial storage is AsyncStorage, a local persistent key-value store. Records are structured JSON. Dedicated persistence modules should follow a collection read-modify-save pattern: load a collection, validate and apply an operation, then save the updated JSON collection. This approach should improve on the course Lab 03 example with robust validation, error handling, identifiers, and ownership checks.
+
+AsyncStorage is not a relational SQL database. It does not provide SQL queries, relational constraints, transactional multi-record guarantees, server authorization, or cloud synchronization. The package is not currently installed, and no persistence module currently exists.
+
+## Domain entities and relationships
+
+These are target domain concepts, not currently implemented data models:
+
+- **User:** a locally represented account with an identifier and role (Administrator or regular User). Never store plaintext passwords. Authentication and credential storage design remain future work.
+- **Task:** belongs to exactly one user and one category, and may optionally belong to one project. Priority is Low, Medium, or High, defaulting to Medium. It may have a date-and-time deadline. Completion is retained in history. Deletion is recoverable through a trash/soft-delete approach.
+- **Category:** either a global predefined system category or a personal category owned by its creator. Regular users cannot modify system categories.
+- **Project:** a personal folder/project owned by one user; tasks can optionally reference it.
+- **Reminder:** zero or more reminders can reference a task. A reminder may be presented in-app or scheduled as a local device notification.
+
+Overdue is derived dynamically when a task is incomplete and its deadline has passed; it is not stored as a separate task status. Recurring tasks are outside the initial scope. OS notification permission and scheduling failures must be handled gracefully if local notifications are implemented.
+
+Ownership relationships must be enforced in service operations: a user may read or change only their own personal records. Administrator aggregate reporting must not expose personal task details.
+
+## Validation and error handling
+
+Validate inputs at operation boundaries and before persisting records. Use stable identifiers, check ownership before reads or mutations, and handle asynchronous storage and device-integration errors explicitly. Surface actionable failures to the calling UI or a suitable error boundary; do not silently treat failed persistence as success. Cross-record consistency requires deliberate handling because key-value storage does not supply relational constraints or broad transactions.
+
+## Local-first and security limitations
+
+The initial design is offline-first and local-only, with no remote backend or cloud synchronization. Local role checks and locally stored data are not equivalent to server-enforced authorization. Device access and platform backup behavior affect data exposure. This design must not be described as production-grade authentication security. No plaintext passwords or secrets may be stored. A future backend or stronger threat model would require a separate architecture decision.
