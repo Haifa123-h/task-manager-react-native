@@ -17,7 +17,7 @@ The application is an Expo-managed JavaScript React Native app. It uses React Na
 
 ## Startup flow
 
-Currently, Expo loads `index.js`, which registers `App` via `registerRootComponent`. `App.js` provides safe-area context and the status bar, then mounts a React Navigation `NavigationContainer` around a native stack with Welcome, Login, and Register routes. This startup and navigation are implemented. Future initialization of persisted session or user data is not implemented and should be designed explicitly before it is added.
+Currently, Expo loads `index.js`, which registers `App` via `registerRootComponent`. `App.js` provides safe-area context and the status bar, then mounts a React Navigation `NavigationContainer` around a native stack with Welcome, Login, and Register routes. This startup and navigation are implemented. Persisted session and user initialization are designed in [AUTHENTICATION_DESIGN.md](AUTHENTICATION_DESIGN.md) but are not implemented.
 
 ## React Navigation and role-aware navigation target
 
@@ -33,7 +33,7 @@ There are two agreed roles: Administrator and regular User. A regular user may m
 
 Application services are responsible for input validation, business rules, authorization/ownership checks, and coordinating persistence or integrations. Screens should not contain storage-specific behavior. Persistence modules in `src/database/` are responsible for storage access, record validation at the persistence boundary as appropriate, identifiers, and CRUD operations. They must report failures to callers rather than silently swallowing them.
 
-The agreed initial storage is AsyncStorage, a local persistent key-value store. Records are structured JSON. Dedicated persistence modules should follow a collection read-modify-save pattern: load a collection, validate and apply an operation, then save the updated JSON collection. This approach should improve on the course Lab 03 example with robust validation, error handling, identifiers, and ownership checks.
+The approved initial storage is AsyncStorage, a local persistent key-value store. Records are structured JSON. Dedicated persistence modules preserve the course Lab 03 collection read-modify-save pattern and add validation, error handling, identifiers, same-key write serialization, and ownership checks. The detailed key and recovery design is in [STORAGE_DESIGN.md](STORAGE_DESIGN.md); model and lifecycle rules are in [DATA_MODEL.md](DATA_MODEL.md).
 
 AsyncStorage is not a relational SQL database. It does not provide SQL queries, relational constraints, transactional multi-record guarantees, server authorization, or cloud synchronization. The package is not currently installed, and no persistence module currently exists.
 
@@ -41,7 +41,7 @@ AsyncStorage is not a relational SQL database. It does not provide SQL queries, 
 
 These are target domain concepts, not currently implemented data models:
 
-- **User:** a locally represented account with an identifier and role (Administrator or regular User). Never store plaintext passwords. Authentication and credential storage design remain future work.
+- **User:** a locally represented account with an identifier and role (Administrator or regular User). Never store plaintext passwords. The proposed credential format and local authentication workflow are documented in [AUTHENTICATION_DESIGN.md](AUTHENTICATION_DESIGN.md); implementation remains future work.
 - **Task:** belongs to exactly one user and one category, and may optionally belong to one project. Priority is Low, Medium, or High, defaulting to Medium. It may have a date-and-time deadline. Completion is retained in history. Deletion is recoverable through a trash/soft-delete approach.
 - **Category:** either a global predefined system category or a personal category owned by its creator. Regular users cannot modify system categories.
 - **Project:** a personal folder/project owned by one user; tasks can optionally reference it.
@@ -58,3 +58,19 @@ Validate inputs at operation boundaries and before persisting records. Use stabl
 ## Local-first and security limitations
 
 The initial design is offline-first and local-only, with no remote backend or cloud synchronization. Local role checks and locally stored data are not equivalent to server-enforced authorization. Device access and platform backup behavior affect data exposure. This design must not be described as production-grade authentication security. No plaintext passwords or secrets may be stored. A future backend or stronger threat model would require a separate architecture decision.
+
+## M2-A design specifications
+
+The M2-A design is recorded in:
+
+- [DATA_MODEL.md](DATA_MODEL.md): entity fields, relationships, lifecycle,
+  ownership, and deletion behavior.
+- [STORAGE_DESIGN.md](STORAGE_DESIGN.md): AsyncStorage collection keys,
+  repository contracts, read-modify-save operations, versioning, and errors.
+- [AUTHENTICATION_DESIGN.md](AUTHENTICATION_DESIGN.md): registration, login,
+  session, logout, first-administrator initialization, and navigation integration.
+- [DECISIONS.md](DECISIONS.md): approved working decisions and pending academic
+  validation.
+
+These documents specify future implementation. They do not add persistence,
+authentication, task workflows, or notification APIs to the current application.
