@@ -1,10 +1,18 @@
-# Target Architecture
+# Architecture and Implementation Status
 
-This document describes the agreed direction for future implementation. It does not assert that proposed modules or product features already exist. Current implementation status is summarized in the repository [README](../README.md).
+This document records the agreed architecture and distinguishes implemented
+modules from planned application features. Current implementation status is
+summarized in the repository [README](../README.md).
 
 ## Overall architecture and responsibilities
 
-The application is an Expo-managed JavaScript React Native app. It uses React Navigation, with navigation definitions separated from screens. The intended dependency flow is: screens and shared components present state and collect input; application services validate and apply business rules; persistence modules read and write local records. Shared context/providers and hooks may expose state and reusable behavior to screens. Utility helpers should remain independent of infrastructure.
+The application is an Expo-managed JavaScript React Native app. It uses React
+Navigation, with navigation definitions separated from screens. The dependency
+flow is: screens and shared components present state and collect input;
+application services validate and apply business rules; persistence modules
+read and write local records. Shared context/providers and hooks may expose
+state and reusable behavior to screens. Utility helpers should remain
+independent of infrastructure.
 
 - `src/navigation/`: navigation containers, navigators, and route definitions.
 - `src/screens/`: screen-level presentation and interaction.
@@ -31,15 +39,35 @@ There are two agreed roles: Administrator and regular User. A regular user may m
 
 ## Services and persistence
 
-Application services are responsible for input validation, business rules, authorization/ownership checks, and coordinating persistence or integrations. Screens should not contain storage-specific behavior. Persistence modules in `src/database/` are responsible for storage access, record validation at the persistence boundary as appropriate, identifiers, and CRUD operations. They must report failures to callers rather than silently swallowing them.
+Application services are responsible for input validation, business rules,
+authorization/ownership checks, and coordinating persistence or integrations.
+Screens should not contain storage-specific behavior. Persistence modules in
+`src/database/` are responsible for storage access, record validation at the
+persistence boundary, caller-supplied record IDs, and collection operations.
+They must report failures to callers rather than silently swallowing them.
 
-The approved initial storage is AsyncStorage, a local persistent key-value store. Records are structured JSON. Dedicated persistence modules preserve the course Lab 03 collection read-modify-save pattern and add validation, error handling, identifiers, same-key write serialization, and ownership checks. The detailed key and recovery design is in [STORAGE_DESIGN.md](STORAGE_DESIGN.md); model and lifecycle rules are in [DATA_MODEL.md](DATA_MODEL.md).
+The approved initial storage is AsyncStorage, a local persistent key-value
+store. The implemented persistence foundation and JSON collection repositories
+cover Users, Categories, Projects, Tasks, and Reminders. They use shared
+validation and structured errors, preserve the collection read-modify-save
+pattern, and serialize same-key mutations in-process. Repositories do not
+authorize users or coordinate business workflows spanning collections; those
+responsibilities belong to application services, which are not yet
+implemented. Startup initialization and domain collection seeding are also
+not wired into the app. The detailed key and recovery design is in
+[STORAGE_DESIGN.md](STORAGE_DESIGN.md); model and lifecycle rules are in
+[DATA_MODEL.md](DATA_MODEL.md).
 
-AsyncStorage is not a relational SQL database. It does not provide SQL queries, relational constraints, transactional multi-record guarantees, server authorization, or cloud synchronization. The package is not currently installed, and no persistence module currently exists.
+AsyncStorage is not a relational SQL database. It does not provide SQL
+queries, relational constraints, database transactions, server authorization,
+or cloud synchronization. AsyncStorage is declared as a dependency in
+`package.json`.
 
 ## Domain entities and relationships
 
-These are target domain concepts, not currently implemented data models:
+The entity validators and JSON collection repositories are implemented. The
+following describes the approved domain model; application workflows are not
+thereby considered complete:
 
 - **User:** a locally represented account with an identifier and role (Administrator or regular User). Never store plaintext passwords. The proposed credential format and local authentication workflow are documented in [AUTHENTICATION_DESIGN.md](AUTHENTICATION_DESIGN.md); implementation remains future work.
 - **Task:** belongs to exactly one user and one category, and may optionally belong to one project. Priority is Low, Medium, or High, defaulting to Medium. It may have a date-and-time deadline. Completion is retained in history. Deletion is recoverable through a trash/soft-delete approach.
@@ -72,5 +100,6 @@ The M2-A design is recorded in:
 - [DECISIONS.md](DECISIONS.md): approved working decisions and pending academic
   validation.
 
-These documents specify future implementation. They do not add persistence,
-authentication, task workflows, or notification APIs to the current application.
+These documents record design and lifecycle requirements. They do not imply
+that authentication, service-layer task workflows, startup seeding, or
+notification APIs are implemented in the current application.

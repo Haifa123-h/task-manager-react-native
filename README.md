@@ -28,9 +28,12 @@ Verified from `package.json`:
 - JavaScript
 - React Navigation `^7.5.1` and `@react-navigation/native-stack` `^7.21.0`
 - `expo-status-bar`, `react-native-safe-area-context`, and `react-native-screens`
+- AsyncStorage `2.2.0` for local persistence
 - npm, indicated by the checked-in `package-lock.json`
 
-AsyncStorage, SQLite, and notification packages are not currently listed as dependencies. Their future use must be reflected in dependencies only when deliberately implemented.
+The persistence foundation and JSON collection repositories are implemented
+under `src/database/`. SQLite and notification packages are not listed as
+dependencies; notification delivery is not implemented.
 
 ## Target architecture and folders
 
@@ -51,13 +54,27 @@ AsyncStorage, SQLite, and notification packages are not currently listed as depe
 | `assets/fonts/` | Font assets. |
 | `docs/` | Architecture and project decision records. |
 
-These directories describe responsibilities; they do not imply that the corresponding modules or features already exist. See [src/README.md](src/README.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+These directories describe responsibilities; their presence does not imply
+that every planned module, integration, or feature workflow is implemented.
+See [src/README.md](src/README.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Current implementation status
 
-Implemented: Expo application bootstrap, safe-area and status-bar setup, a React Navigation native stack, and Welcome, Login, and Register UI prototypes with shared visual components.
+Implemented: Expo application bootstrap, safe-area and status-bar setup, a
+React Navigation native stack, and Welcome, Login, and Register UI prototypes
+with shared visual components. The persistence layer includes an AsyncStorage
+foundation and JSON collection repositories for Users, Categories, Projects,
+Tasks, and Reminders. Repositories validate and persist records; application
+services are responsible for authorization, cross-entity rules, and workflows.
+Repository startup initialization and domain collection seeding are not wired
+into the app.
 
-Not implemented: functional authentication or authorization, user roles, persistence, task/category/project management, notifications, administrator monitoring, or task statistics. No authentication security or data persistence behavior should be inferred from the prototype screens.
+Not implemented: functional authentication or authorization, session
+management, service-layer business workflows, startup seeding, task/category/
+project UI workflows, notification scheduling or delivery, administrator
+monitoring, or task statistics. The repository layer alone does not establish
+complete application functionality. No authentication security behavior
+should be inferred from the prototype screens.
 
 ## Installation and startup
 
@@ -100,6 +117,15 @@ This roadmap is a plan, not a status report.
 
 ## Known limitations and security
 
-The current UI prototypes do not persist data or authenticate users. AsyncStorage has not yet been added. When used, it will store local JSON key-value data and will not provide relational database features, multi-device synchronization, or server-side authorization. Local role checks and locally stored data are not equivalent to server-enforced authorization. Never store plaintext passwords or secrets, and do not describe this design as production-grade authentication security. Device access, backups, and platform storage behavior also affect the privacy of local data.
+The current UI prototypes do not use the persistence repositories or
+authenticate users. The implemented AsyncStorage foundation stores local JSON
+key-value data; it does not provide relational database features, database
+transactions, multi-device synchronization, or server-side authorization.
+Repository operations are not yet wired through application services or startup
+initialization. Local role checks and locally stored data are not equivalent
+to server-enforced authorization. Never store plaintext passwords or secrets,
+and do not describe this design as production-grade authentication security.
+Device access, backups, and platform storage behavior also affect the privacy
+of local data.
 
 The supplied formal design report may describe a different architecture or permission model. Those differences are recorded in [docs/DECISIONS.md](docs/DECISIONS.md) for instructor validation before final academic submission.
