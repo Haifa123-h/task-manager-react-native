@@ -25,15 +25,7 @@ function user(overrides = {}) {
     id: 'user-1',
     fullName: 'Ada Lovelace',
     emailNormalized: 'ada@example.com',
-    passwordCredential: {
-      algorithm: 'PBKDF2-HMAC-SHA-256',
-      parametersVersion: 1,
-      parameters: {},
-      salt: 'A'.repeat(22),
-      derivedKey: 'A'.repeat(43),
-      updatedAt: timestamp,
-    },
-    role: 'regularUser',
+    role: 'USER',
     accountStatus: 'active',
     authVersion: 1,
     createdAt: timestamp,
@@ -184,10 +176,6 @@ for (const [entity, validateCollection, makeRecord] of collectionValidators) {
     const second = makeRecord({ id: first.id });
     if (entity === 'user') {
       second.emailNormalized = 'other@example.com';
-      second.passwordCredential = {
-        ...second.passwordCredential,
-        salt: `B${'A'.repeat(21)}`,
-      };
     } else if (entity === 'category' || entity === 'project') {
       second.name = `${first.name} copy`;
     }
@@ -224,13 +212,7 @@ test('rejects a non-canonical or duplicate normalized user email', () => {
   );
   const duplicate = validateUserCollection([
     user(),
-    user({
-      id: 'user-2',
-      passwordCredential: {
-        ...user().passwordCredential,
-        salt: `B${'A'.repeat(21)}`,
-      },
-    }),
+    user({ id: 'user-2' }),
   ]);
 
   assert.equal(nonCanonical.ok, false);
@@ -238,20 +220,6 @@ test('rejects a non-canonical or duplicate normalized user email', () => {
   assert.equal(duplicate.ok, false);
   assert.equal(duplicate.error.code, 'CONFLICT');
   assert.ok(duplicate.error.fieldErrors['[1].emailNormalized']);
-});
-
-test('enforces user salt uniqueness without performing credential work', () => {
-  const result = validateUserCollection([
-    user(),
-    user({
-      id: 'user-2',
-      emailNormalized: 'grace@example.com',
-    }),
-  ]);
-
-  assert.equal(result.ok, false);
-  assert.equal(result.error.code, 'CONFLICT');
-  assert.ok(result.error.fieldErrors['[1].passwordCredential.salt']);
 });
 
 test('enforces category name uniqueness only within documented active scopes', () => {
@@ -343,107 +311,27 @@ test('preserves legitimate unknown Task properties', () => {
   assert.deepEqual(result.data.futureTaskField, { keep: true });
 });
 
-test('does not select a production credential algorithm', () => {
-  const result = validateUserRecord(
-    user({
-      passwordCredential: {
-        ...user().passwordCredential,
-        algorithm: 'future-credential-v2',
-        parameters: { futureParameter: true },
-      },
-    }),
-  );
-
-  assert.equal(result.ok, true);
-});
-
-test('rejects missing or malformed credential structure', () => {
-  const missing = validateUserRecord(user({ passwordCredential: undefined }));
-  const malformed = validateUserRecord(
-    user({
-      passwordCredential: {
-        ...user().passwordCredential,
-        algorithm: 42,
-        parameters: [],
-      },
-    }),
-  );
-
-  assert.equal(missing.ok, false);
-  assert.ok(missing.error.fieldErrors.passwordCredential);
-  assert.equal(malformed.ok, false);
-  assert.ok(malformed.error.fieldErrors['passwordCredential.algorithm']);
-  assert.ok(malformed.error.fieldErrors['passwordCredential.parameters']);
-});
-
-test('requires a positive safe integer parametersVersion', () => {
-  for (const parametersVersion of [0, -1, 1.5, '1', null, NaN]) {
-    const result = validateUserRecord(
-      user({
-        passwordCredential: {
-          ...user().passwordCredential,
-          parametersVersion,
-        },
-      }),
-    );
-
-    assert.equal(result.ok, false, String(parametersVersion));
-    assert.ok(
-      result.error.fieldErrors['passwordCredential.parametersVersion'],
-    );
-  }
-
-  for (const parametersVersion of [1, 2, Number.MAX_SAFE_INTEGER]) {
-    const result = validateUserRecord(
-      user({
-        passwordCredential: {
-          ...user().passwordCredential,
-          parametersVersion,
-        },
-      }),
-    );
-
-    assert.equal(result.ok, true);
-  }
-});
-
-test('retains the documented salt and derived-verifier structure checks', () => {
-  const invalidSalt = validateUserRecord(
-    user({
-      passwordCredential: {
-        ...user().passwordCredential,
-        salt: 'not base64url',
-      },
-    }),
-  );
-  const shortSalt = validateUserRecord(
-    user({
-      passwordCredential: {
-        ...user().passwordCredential,
-        salt: 'A'.repeat(21),
-      },
-    }),
-  );
-  const invalidDerivedKey = validateUserRecord(
-    user({
-      passwordCredential: {
-        ...user().passwordCredential,
-        derivedKey: 'A'.repeat(42),
-      },
-    }),
-  );
+test('rejects password and credential material in User records', () => {
   const plaintext = validateUserRecord(user({ password: 'not persisted' }));
-
-  assert.equal(invalidSalt.ok, false);
-  assert.ok(invalidSalt.error.fieldErrors['passwordCredential.salt']);
-  assert.equal(shortSalt.ok, false);
-  assert.ok(shortSalt.error.fieldErrors['passwordCredential.salt']);
-  assert.equal(invalidDerivedKey.ok, false);
-  assert.ok(
-    invalidDerivedKey.error.fieldErrors['passwordCredential.derivedKey'],
+  const embeddedCredential = validateUserRecord(
+    user({ passwordCredential: { derivedKey: 'sensitive' } }),
   );
+
   assert.equal(plaintext.ok, false);
   assert.ok(plaintext.error.fieldErrors.password);
+  assert.equal(embeddedCredential.ok, false);
+  assert.ok(embeddedCredential.error.fieldErrors.passwordCredential);
+});
+
+test('accepts exactly the two approved uppercase roles', () => {
+  for (const role of ['USER', 'ADMINISTRATOR']) {
+    assert.equal(validateUserRecord(user({ role })).ok, true);
+  }
+  for (const role of ['regularUser', 'administrator', 'VISITOR']) {
+    const result = validateUserRecord(user({ role }));
+    assert.equal(result.ok, false, role);
+    assert.ok(result.error.fieldErrors.role);
+  }
 });
 
 test('validators preserve unknown properties and do not mutate inputs', () => {

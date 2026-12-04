@@ -14,20 +14,23 @@ import AuthHeader from '../components/AuthHeader';
 import FormInput from '../components/FormInput';
 import PasswordInput from '../components/PasswordInput';
 import PrimaryButton from '../components/PrimaryButton';
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+import { useAuth } from '../context/AuthProvider';
 
 export default function RegisterScreen({ navigation }) {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [errors, setErrors] = useState({});
+  const { clearError, error, isSubmitting, register } = useAuth();
   const emailInputRef = useRef(null);
   const passwordInputRef = useRef(null);
+  const confirmationInputRef = useRef(null);
 
   const updateField = (field, setValue) => (value) => {
     setValue(value);
+    clearError();
     setErrors((current) => ({ ...current, [field]: undefined }));
   };
 
@@ -36,35 +39,23 @@ export default function RegisterScreen({ navigation }) {
     setErrors((current) => ({ ...current, terms: undefined }));
   };
 
-  const handleCreateAccount = () => {
-    const nextErrors = {};
-
-    if (!fullName.trim()) {
-      nextErrors.fullName = 'Enter your full name.';
+  const handleCreateAccount = async () => {
+    setErrors({});
+    try {
+      const result = await register({
+        fullName,
+        email,
+        password,
+        confirmation,
+        termsAccepted: acceptedTerms,
+      });
+      if (!result.ok && result.error.fieldErrors) {
+        setErrors(result.error.fieldErrors);
+      }
+    } finally {
+      setPassword('');
+      setConfirmation('');
     }
-    if (!email.trim()) {
-      nextErrors.email = 'Enter your email address.';
-    } else if (!EMAIL_PATTERN.test(email.trim())) {
-      nextErrors.email = 'Enter a valid email address.';
-    }
-    if (!password) {
-      nextErrors.password = 'Enter a password.';
-    } else if (password.length < 8) {
-      nextErrors.password = 'Password must be at least 8 characters.';
-    }
-    if (!acceptedTerms) {
-      nextErrors.terms = 'Accept the Terms of Service to continue.';
-    }
-
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) {
-      return;
-    }
-
-    Alert.alert(
-      'Registration unavailable',
-      'Registration will be connected to SQLite later.',
-    );
   };
 
   const handleSocialPress = (provider) => {
@@ -117,9 +108,18 @@ export default function RegisterScreen({ navigation }) {
               error={errors.password}
               ref={passwordInputRef}
               onChangeText={updateField('password', setPassword)}
+              onSubmitEditing={() => confirmationInputRef.current?.focus()}
+              returnKeyType="next"
+              value={password}
+            />
+            <PasswordInput
+              error={errors.confirmation}
+              label="Confirm Password"
+              ref={confirmationInputRef}
+              onChangeText={updateField('confirmation', setConfirmation)}
               onSubmitEditing={handleCreateAccount}
               returnKeyType="done"
-              value={password}
+              value={confirmation}
             />
 
             <View style={styles.termsContainer}>
@@ -149,8 +149,14 @@ export default function RegisterScreen({ navigation }) {
               </Text>
             ) : null}
 
+            {error ? (
+              <Text accessibilityLiveRegion="polite" style={styles.error}>
+                {error}
+              </Text>
+            ) : null}
             <PrimaryButton
-              title="Create Account"
+              disabled={isSubmitting}
+              title={isSubmitting ? 'Creating Account...' : 'Create Account'}
               onPress={handleCreateAccount}
             />
           </View>
@@ -198,6 +204,15 @@ export default function RegisterScreen({ navigation }) {
               <Text style={styles.link}>Log In</Text>
             </Pressable>
           </View>
+          <Pressable
+            accessibilityLabel="Return to Welcome"
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={() => navigation.popTo('Welcome')}
+            style={styles.welcomeLink}
+          >
+            <Text style={styles.link}>Back to Welcome</Text>
+          </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -313,6 +328,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     marginTop: 17,
+  },
+  welcomeLink: {
+    alignSelf: 'center',
+    marginTop: 14,
+    paddingVertical: 4,
   },
   promptText: {
     color: '#52657A',

@@ -23,19 +23,50 @@ independent of infrastructure.
 - `src/constants/`, `src/utils/`: shared fixed values and infrastructure-independent helpers.
 - `assets/images/`, `assets/fonts/`: static images and fonts.
 
+## Target platform
+
+Android and iOS are required and supported delivery targets for this academic
+project; Web is out of scope. Keep business logic and service contracts shared,
+and isolate native storage and cryptography behind platform-compatible
+adapters. Verify Android and iOS builds and runtime behavior separately. The
+iOS cryptography spike remains pending on macOS/Xcode, but it does not block
+shared MVP implementation; do not claim cross-platform cryptographic
+validation until its iOS tests pass. The fresh-install MVP uses the 600,000
+iteration PBKDF2 profile recorded in D19; do not silently vary it by platform.
+D18 and D19 in [DECISIONS.md](DECISIONS.md) record the current scope and
+credential profile.
+
 ## Startup flow
 
-Currently, Expo loads `index.js`, which registers `App` via `registerRootComponent`. `App.js` provides safe-area context and the status bar, then mounts a React Navigation `NavigationContainer` around a native stack with Welcome, Login, and Register routes. This startup and navigation are implemented. Persisted session and user initialization are designed in [AUTHENTICATION_DESIGN.md](AUTHENTICATION_DESIGN.md) but are not implemented.
+Expo loads `index.js`, which registers `App` via `registerRootComponent`.
+`App.js` mounts `AuthProvider`, safe-area context, the status bar, and a React
+Navigation `NavigationContainer`; `RootNavigator` selects bootstrap, signed-out,
+or authenticated routes from initialized local state. The startup, persistence
+foundation, authentication services, and configured MVP credential profile are
+implemented. Root-app Android and iOS native build/runtime checks remain
+pending; do not claim native platform compatibility from Node tests alone.
 
 ## React Navigation and role-aware navigation target
 
 React Navigation remains the navigation library unless an explicit architecture decision changes it. Navigation setup and route definitions belong in `src/navigation/`; screens belong in `src/screens/`.
 
-The target is to present account-entry routes while signed out and role-appropriate application routes after a user is identified. Regular users should reach only their personal task-management area. Administrators should reach user monitoring and aggregate statistics. Route visibility is a user-interface boundary, not a security boundary: application operations must also validate ownership and permissions. Neither target authentication nor role-aware navigation is implemented today.
+The app presents setup/account-entry routes while signed out and role-appropriate
+placeholder routes after a user is identified. Regular users should reach only
+their personal task-management area. Administrators should reach user monitoring
+and aggregate statistics. Task-management and administrator workflows remain
+unimplemented. Route visibility is a user-interface boundary, not a security
+boundary: application operations must also validate ownership and permissions.
 
 ## Roles and boundaries
 
-There are two agreed roles: Administrator and regular User. A regular user may manage only their own tasks, personal categories, projects, and reminders. Global predefined system categories are shared and cannot be modified by regular users. An administrator may monitor registered users and view aggregate application statistics, but cannot view personal task details, impersonate users, or manage their tasks. These rules must be applied in application operations, not only by hiding screens.
+There are exactly two agreed roles: `USER` and `ADMINISTRATOR`. Public
+registration creates only `USER`; initial administrator creation is restricted
+to guarded bootstrap. A regular user may manage only their own tasks, personal
+categories, projects, and reminders. Global predefined system categories are
+shared and cannot be modified by regular users. An administrator may monitor
+registered users and view aggregate application statistics, but cannot view
+personal task details, impersonate users, or manage their tasks. These rules
+must be applied in application operations, not only by hiding screens.
 
 ## Services and persistence
 
@@ -47,14 +78,18 @@ persistence boundary, caller-supplied record IDs, and collection operations.
 They must report failures to callers rather than silently swallowing them.
 
 The approved initial storage is AsyncStorage, a local persistent key-value
-store. The implemented persistence foundation and JSON collection repositories
-cover Users, Categories, Projects, Tasks, and Reminders. They use shared
-validation and structured errors, preserve the collection read-modify-save
-pattern, and serialize same-key mutations in-process. Repositories do not
+store for ordinary records and session/bootstrap metadata. The implemented
+foundation initializes storage and provides validated JSON repositories for
+Users, Categories, Projects, Tasks, and Reminders, with structured errors,
+same-key serialization, and redo-journal recovery. Repositories do not
 authorize users or coordinate business workflows spanning collections; those
-responsibilities belong to application services, which are not yet
-implemented. Startup initialization and domain collection seeding are also
-not wired into the app. The detailed key and recovery design is in
+responsibilities belong to application services. The authentication service
+uses SecureStore for credential records and the cross-store journal for
+registration/bootstrap coordination. Credential creation and login use the
+versioned MVP profile; native platform verification remains outstanding.
+Task-domain service workflows and collection seeding are not yet wired into
+application features.
+The detailed key and recovery design is in
 [STORAGE_DESIGN.md](STORAGE_DESIGN.md); model and lifecycle rules are in
 [DATA_MODEL.md](DATA_MODEL.md).
 
@@ -66,10 +101,10 @@ or cloud synchronization. AsyncStorage is declared as a dependency in
 ## Domain entities and relationships
 
 The entity validators and JSON collection repositories are implemented. The
-following describes the approved domain model; application workflows are not
-thereby considered complete:
+User model and authentication foundation are implemented; task-domain
+application workflows are not thereby considered complete:
 
-- **User:** a locally represented account with an identifier and role (Administrator or regular User). Never store plaintext passwords. The proposed credential format and local authentication workflow are documented in [AUTHENTICATION_DESIGN.md](AUTHENTICATION_DESIGN.md); implementation remains future work.
+- **User:** a locally represented account with an identifier and exactly one of the approved roles, `USER` or `ADMINISTRATOR`. Public registration creates only `USER`. Credentials are stored separately through SecureStore; never store plaintext passwords.
 - **Task:** belongs to exactly one user and one category, and may optionally belong to one project. Priority is Low, Medium, or High, defaulting to Medium. It may have a date-and-time deadline. Completion is retained in history. Deletion is recoverable through a trash/soft-delete approach.
 - **Category:** either a global predefined system category or a personal category owned by its creator. Regular users cannot modify system categories.
 - **Project:** a personal folder/project owned by one user; tasks can optionally reference it.

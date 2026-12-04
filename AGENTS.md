@@ -1,6 +1,8 @@
 # Repository guidance
 
-This is an Expo-managed React Native application written in JavaScript. Prioritize mobile-first patterns, performance, and cross-platform compatibility. Inspect existing code before modifying it and preserve working behavior. Keep changes small, coherent, and maintainable. Do not expand the scope of a milestone without approval.
+This is an Android and iOS-targeted Expo-managed React Native application written in JavaScript. Keep shared behavior platform-neutral where practical, and preserve working behavior. Web is out of scope. Inspect existing code before modifying it; keep changes small, coherent, and maintainable. Do not expand the scope of a milestone without approval.
+
+Android and iOS are required delivery targets; Web is out of scope. Use Windows/Android SDK tooling for Android verification and a macOS/Xcode environment when iOS build or runtime verification is needed. An unavailable iOS toolchain does not block shared-code development, but do not claim iOS compatibility or cross-platform acceptance without actual iOS verification. Preserve historical exploratory reports and follow D18 in `docs/DECISIONS.md` for current platform scope.
 
 ## Architecture conventions
 

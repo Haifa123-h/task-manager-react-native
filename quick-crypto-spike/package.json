@@ -1,0 +1,16 @@
+{
+  "name": "taskmanagerrn-quick-crypto-spike",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.js",
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "expo": "58.0.23",
+    "expo-crypto": "~58.0.9",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-nitro-modules": "0.37.2",
+    "react-native-quick-base64": "3.0.3",
+    "react-native-quick-crypto": "1.1.10"
+  }
+}

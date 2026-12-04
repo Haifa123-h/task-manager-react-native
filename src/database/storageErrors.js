@@ -14,6 +14,8 @@ const STORAGE_ERROR_CODES = Object.freeze({
   INVALID_VALUE: 'INVALID_VALUE',
   INVALID_KEY: 'INVALID_KEY',
   STORAGE_NOT_INITIALIZED: 'STORAGE_NOT_INITIALIZED',
+  CREDENTIAL_STORE_UNAVAILABLE: 'CREDENTIAL_STORE_UNAVAILABLE',
+  MANUAL_RECOVERY_REQUIRED: 'MANUAL_RECOVERY_REQUIRED',
 });
 
 const ERROR_MESSAGES = Object.freeze({
@@ -32,6 +34,8 @@ const ERROR_MESSAGES = Object.freeze({
   INVALID_VALUE: 'The storage value is invalid.',
   INVALID_KEY: 'The storage key is not supported.',
   STORAGE_NOT_INITIALIZED: 'Storage must be initialized before it can be accessed.',
+  CREDENTIAL_STORE_UNAVAILABLE: 'Secure credential storage is unavailable.',
+  MANUAL_RECOVERY_REQUIRED: 'Authentication storage requires manual recovery.',
 });
 
 function success(data) {

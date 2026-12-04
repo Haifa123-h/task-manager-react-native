@@ -5,9 +5,6 @@ const {
   validateCollection,
 } = require('./storageSerialization');
 
-const BASE64URL_ALPHABET =
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return false;
@@ -51,34 +48,6 @@ function isOptionalDescription(record, field, maximum) {
 
 function isNullableTimestamp(value) {
   return value === null || isCanonicalUtcTimestamp(value);
-}
-
-function isBase64Url(value, expectedByteLength, minimumByteLength) {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    !/^[A-Za-z0-9_-]+$/.test(value) ||
-    value.length % 4 === 1
-  ) {
-    return false;
-  }
-
-  const remainder = value.length % 4;
-  const finalCharacter = BASE64URL_ALPHABET.indexOf(
-    value[value.length - 1],
-  );
-  if (
-    (remainder === 2 && finalCharacter % 16 !== 0) ||
-    (remainder === 3 && finalCharacter % 4 !== 0)
-  ) {
-    return false;
-  }
-
-  const byteLength = Math.floor((value.length * 3) / 4);
-  if (expectedByteLength !== undefined) {
-    return byteLength === expectedByteLength;
-  }
-  return byteLength >= minimumByteLength;
 }
 
 function setError(errors, field, valid, message) {
@@ -138,8 +107,8 @@ function validateUserFields(value) {
   setError(
     errors,
     'role',
-    value.role === 'administrator' || value.role === 'regularUser',
-    'Must be administrator or regularUser.',
+    value.role === 'ADMINISTRATOR' || value.role === 'USER',
+    'Must be USER or ADMINISTRATOR.',
   );
   setError(
     errors,
@@ -159,51 +128,11 @@ function validateUserFields(value) {
     !hasOwn(value, 'password'),
     'Plaintext passwords must not be stored.',
   );
-
-  const credential = value.passwordCredential;
-  if (!isPlainObject(credential)) {
-    errors.passwordCredential = 'Must be an object.';
-    return errors;
-  }
-
   setError(
     errors,
-    'passwordCredential.algorithm',
-    typeof credential.algorithm === 'string' &&
-      credential.algorithm.length > 0 &&
-      credential.algorithm === credential.algorithm.trim(),
-    'Must be a non-empty, trimmed versioned identifier.',
-  );
-  setError(
-    errors,
-    'passwordCredential.parametersVersion',
-    Number.isSafeInteger(credential.parametersVersion) &&
-      credential.parametersVersion >= 1,
-    'Must be a positive safe integer.',
-  );
-  setError(
-    errors,
-    'passwordCredential.parameters',
-    isPlainObject(credential.parameters),
-    'Must be an object.',
-  );
-  setError(
-    errors,
-    'passwordCredential.salt',
-    isBase64Url(credential.salt, undefined, 16),
-    'Must be unpadded base64url encoding of at least 16 bytes.',
-  );
-  setError(
-    errors,
-    'passwordCredential.derivedKey',
-    isBase64Url(credential.derivedKey, 32),
-    'Must be unpadded base64url encoding of exactly 32 bytes.',
-  );
-  setError(
-    errors,
-    'passwordCredential.updatedAt',
-    isCanonicalUtcTimestamp(credential.updatedAt),
-    'Must be a valid canonical UTC timestamp.',
+    'passwordCredential',
+    !hasOwn(value, 'passwordCredential'),
+    'Credential material must be stored outside AsyncStorage.',
   );
 
   return errors;
@@ -566,7 +495,6 @@ function validateUserCollection(value) {
     STORAGE_KEYS.users,
     (records, conflicts) => {
       const seenEmails = new Set();
-      const seenSalts = new Set();
       records.forEach((record, index) => {
         if (seenEmails.has(record.emailNormalized)) {
           conflicts[`[${index}].emailNormalized`] =
@@ -575,13 +503,6 @@ function validateUserCollection(value) {
           seenEmails.add(record.emailNormalized);
         }
 
-        const salt = record.passwordCredential.salt;
-        if (seenSalts.has(salt)) {
-          conflicts[`[${index}].passwordCredential.salt`] =
-            'Salt must be unique per user.';
-        } else {
-          seenSalts.add(salt);
-        }
       });
     },
   );

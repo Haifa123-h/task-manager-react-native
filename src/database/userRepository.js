@@ -184,7 +184,7 @@ function createUserRepository(storage = defaultStorage) {
       );
     }
 
-    return success(user);
+    return success(toPublicUser(user));
   }
 
   async function create(user) {

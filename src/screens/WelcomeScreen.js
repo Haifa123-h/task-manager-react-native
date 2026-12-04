@@ -10,12 +10,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import BrandLogo from '../components/BrandLogo';
 import PrimaryButton from '../components/PrimaryButton';
 import WelcomeIllustration from '../components/WelcomeIllustration';
+import { useAuth } from '../context/AuthProvider';
 
 export default function WelcomeScreen({ navigation }) {
   const { height } = useWindowDimensions();
+  const { error } = useAuth();
   const illustrationHeight = Math.min(250, Math.max(180, height * 0.28));
 
-  const handleGetStarted = () => {
+  const handleCreateAccount = () => {
     navigation.navigate('Register');
   };
 
@@ -41,9 +43,17 @@ export default function WelcomeScreen({ navigation }) {
             Your simple path to organized productivity and peace of mind.
           </Text>
         </View>
+        {error ? (
+          <Text accessibilityLiveRegion="polite" style={styles.error}>
+            {error}
+          </Text>
+        ) : null}
 
         <View style={styles.footer}>
-          <PrimaryButton title="Get Started" onPress={handleGetStarted} />
+          <PrimaryButton
+            title="Create Account"
+            onPress={handleCreateAccount}
+          />
           <View style={styles.loginRow}>
             <Text style={styles.loginPrompt}>Already have an account? </Text>
             <Pressable
@@ -114,5 +124,11 @@ const styles = StyleSheet.create({
     color: '#2876C7',
     fontSize: 14,
     fontWeight: '700',
+  },
+  error: {
+    color: '#B42318',
+    fontSize: 13,
+    marginTop: 10,
+    textAlign: 'center',
   },
 });

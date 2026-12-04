@@ -4,12 +4,12 @@
 
 The storage foundation is implemented in JavaScript under `src/database/` and
 `src/constants/`. It provides key definitions, JSON serialization/parsing,
-AsyncStorage access, schema initialization, in-process locking, and generic
-redo-journal support. This foundation component does not itself implement
-entity repositories or domain validation; the five repository modules and
-shared entity validators have since been implemented alongside it.
-Authentication, sessions, services, UI workflows, and startup/navigation
-wiring remain outside the implemented foundation and repository layers.
+AsyncStorage access, schema initialization, in-process locking, and ordinary
+and cross-store redo-journal support. The five repository modules and shared
+entity validators are implemented. Authentication, bootstrap/session services,
+SecureStore credential storage, and startup/navigation wiring have since been
+added; task-domain service/UI workflows and legacy-data migration remain
+unimplemented.
 
 The implementation follows the approved collection-based JSON design in
 [STORAGE_DESIGN.md](STORAGE_DESIGN.md). AsyncStorage remains local, unencrypted
@@ -107,8 +107,8 @@ complete before ordinary adapter reads or writes are accepted.
 - No migration transformations are implemented. Unsupported versions fail
   closed for an explicit future migration path.
 
-Initialization, schema checks, and storage reads are not yet wired into app
-startup; that integration belongs to a later milestone.
+Initialization, schema checks, and storage reads are wired into app startup
+through `AuthProvider`. They must fail closed on invalid/incompatible data.
 
 ## Concurrency and redo recovery
 

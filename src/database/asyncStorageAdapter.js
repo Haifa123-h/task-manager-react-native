@@ -19,6 +19,11 @@ const {
   validateStorageMetadata,
 } = require('./storageSerialization');
 const { StorageCoordinator } = require('./storageCoordinator');
+const {
+  CREDENTIAL_KEY_PREFIX,
+  createPlatformSecureCredentialStore,
+  validateCredential,
+} = require('./secureCredentialStore');
 
 const STORAGE_SCHEMA_VERSION = 1;
 const DATA_KEYS = ALL_STORAGE_KEYS.filter((key) => key !== STORAGE_KEYS.journal);
@@ -119,6 +124,97 @@ function serializeStorageValue(key, value, operation) {
   return success({ raw: serialized.data, value: parsed.data.value });
 }
 
+const CREDENTIAL_JOURNAL_STATES = new Set([
+  'prepared',
+  'credential_write_pending',
+  'credential_verified',
+  'async_write_pending',
+  'async_verified',
+  'committed',
+  'failed_compensated',
+  'manual_recovery',
+]);
+
+function validateCredentialJournal(value) {
+  const expectedFields = [
+    'affectedKeys',
+    'createdAt',
+    'desiredValues',
+    'kind',
+    'operationId',
+    'priorValues',
+    'schemaVersion',
+    'secureAction',
+    'secureKey',
+    'state',
+    'type',
+    'userId',
+  ];
+  const expectedKeys =
+    value.kind === 'registerUser'
+      ? [STORAGE_KEYS.session, STORAGE_KEYS.users].sort()
+      : value.kind === 'bootstrapAdministrator'
+        ? [STORAGE_KEYS.bootstrap, STORAGE_KEYS.users].sort()
+        : [];
+  if (
+    value.type !== 'credential-v1' ||
+    Object.keys(value).sort().join('\0') !== expectedFields.join('\0') ||
+    !['registerUser', 'bootstrapAdministrator'].includes(value.kind) ||
+    !CREDENTIAL_JOURNAL_STATES.has(value.state) ||
+    typeof value.userId !== 'string' ||
+    value.userId.trim().length === 0 ||
+    value.secureAction !== 'create' ||
+    value.secureKey !== `${CREDENTIAL_KEY_PREFIX}${value.userId}` ||
+    value.affectedKeys.join('\0') !== expectedKeys.join('\0') ||
+    value.priorValues === null ||
+    typeof value.priorValues !== 'object' ||
+    Array.isArray(value.priorValues) ||
+    value.desiredValues === null ||
+    typeof value.desiredValues !== 'object' ||
+    Array.isArray(value.desiredValues)
+  ) {
+    return false;
+  }
+
+  const priorKeys = Object.keys(value.priorValues).sort();
+  const desiredKeys = Object.keys(value.desiredValues).sort();
+  if (
+    priorKeys.join('\0') !== value.affectedKeys.join('\0') ||
+    desiredKeys.join('\0') !== value.affectedKeys.join('\0')
+  ) {
+    return false;
+  }
+
+  return value.affectedKeys.every((key) => {
+    const prior = value.priorValues[key];
+    const desired = value.desiredValues[key];
+    if (
+      (prior !== null && typeof prior !== 'string') ||
+      typeof desired !== 'string'
+    ) {
+      return false;
+    }
+    if (prior !== null) {
+      const parsedPrior = parseJson(prior, 'validate-journal', key);
+      if (
+        !parsedPrior.ok ||
+        !parsedPrior.data.found ||
+        !validateStorageValue(key, parsedPrior.data.value, 'validate-journal')
+          .ok
+      ) {
+        return false;
+      }
+    }
+    const parsedDesired = parseJson(desired, 'validate-journal', key);
+    return (
+      parsedDesired.ok &&
+      parsedDesired.data.found &&
+      validateStorageValue(key, parsedDesired.data.value, 'validate-journal')
+        .ok
+    );
+  });
+}
+
 function validateJournal(value) {
   if (
     value === null ||
@@ -129,7 +225,6 @@ function validateJournal(value) {
     value.operationId.length === 0 ||
     typeof value.kind !== 'string' ||
     value.kind.length === 0 ||
-    !['prepared', 'committed'].includes(value.state) ||
     !isCanonicalUtcTimestamp(value.createdAt) ||
     !Array.isArray(value.affectedKeys) ||
     value.affectedKeys.length < 2 ||
@@ -143,6 +238,12 @@ function validateJournal(value) {
   ) {
     return false;
   }
+
+  if (value.type === 'credential-v1') {
+    return validateCredentialJournal(value);
+  }
+  if (value.type !== undefined) return false;
+  if (!['prepared', 'committed'].includes(value.state)) return false;
 
   const desiredKeys = Object.keys(value.desiredValues).sort();
   if (desiredKeys.join('\0') !== value.affectedKeys.join('\0')) return false;
@@ -159,7 +260,7 @@ function validateJournal(value) {
   });
 }
 
-function createStorageFoundation(storage = resolveAsyncStorage()) {
+function createStorageFoundation(storage = resolveAsyncStorage(), options = {}) {
   if (
     !storage ||
     typeof storage.getItem !== 'function' ||
@@ -176,6 +277,7 @@ function createStorageFoundation(storage = resolveAsyncStorage()) {
     storageCoordinators.set(storage, coordinator);
   }
   let initialized = false;
+  const credentialStore = options.credentialStore || null;
 
   async function readRaw(key, operation) {
     try {
@@ -234,6 +336,231 @@ function createStorageFoundation(storage = resolveAsyncStorage()) {
     return failure('INCOMPLETE_OPERATION', operation, key);
   }
 
+  function manualRecoveryResult(operation) {
+    return failure(
+      'MANUAL_RECOVERY_REQUIRED',
+      operation,
+      STORAGE_KEYS.journal,
+    );
+  }
+
+  async function readJournalCredential(intent, operation) {
+    if (!credentialStore || typeof credentialStore.read !== 'function') {
+      return { ok: false };
+    }
+    let result;
+    try {
+      result = await credentialStore.read(intent.userId);
+    } catch (_error) {
+      return { ok: false };
+    }
+    if (!result || result.ok !== true) return { ok: false };
+    if (!result.found) return { ok: true, found: false, credential: null };
+    if (
+      !validateCredential(result.credential, intent.userId, intent.operationId)
+    ) {
+      return { ok: true, found: true, valid: false, credential: null };
+    }
+    return {
+      ok: true,
+      found: true,
+      valid: true,
+      credential: result.credential,
+      operation,
+    };
+  }
+
+  async function writeCredentialJournalState(intent, state) {
+    const updated = { ...intent, state };
+    try {
+      await writeRaw(
+        STORAGE_KEYS.journal,
+        JSON.stringify(updated),
+        'update-credential-journal',
+      );
+    } catch (_error) {
+      try {
+        const persisted = await readJournal();
+        if (
+          persisted &&
+          persisted.type === 'credential-v1' &&
+          persisted.operationId === intent.operationId &&
+          persisted.state === state
+        ) {
+          return { ok: true, journal: persisted };
+        }
+      } catch (_readError) {
+        return { ok: false };
+      }
+      return { ok: false };
+    }
+
+    try {
+      const persisted = await readJournal();
+      if (
+        !persisted ||
+        persisted.type !== 'credential-v1' ||
+        persisted.operationId !== intent.operationId ||
+        persisted.state !== state
+      ) {
+        return { ok: false };
+      }
+      return { ok: true, journal: persisted };
+    } catch (_error) {
+      return { ok: false };
+    }
+  }
+
+  async function clearCredentialJournal(intent, operation) {
+    try {
+      await removeRaw(STORAGE_KEYS.journal, 'clear-credential-journal');
+      const current = await readJournal();
+      if (current) return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+      return success({ operationId: intent.operationId, reconciled: true });
+    } catch (_error) {
+      return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+    }
+  }
+
+  async function credentialJournalRecovery(intent) {
+    const operation = 'reconcile-credential-operation';
+    const secure = await readJournalCredential(intent, operation);
+    if (!secure.ok) return manualRecoveryResult(operation);
+    if (intent.state === 'manual_recovery') {
+      return manualRecoveryResult(operation);
+    }
+
+    const currentValues = {};
+    for (const key of intent.affectedKeys) {
+      try {
+        currentValues[key] = await readRaw(key, operation);
+      } catch (_error) {
+        return incompleteJournalResult(operation, key);
+      }
+    }
+    const priorMatches = intent.affectedKeys.every(
+      (key) => currentValues[key] === intent.priorValues[key],
+    );
+    const desiredMatches = intent.affectedKeys.every(
+      (key) => currentValues[key] === intent.desiredValues[key],
+    );
+
+    async function compensateIfSafe() {
+      if (!priorMatches || secure.found) {
+        await writeCredentialJournalState(intent, 'manual_recovery');
+        return manualRecoveryResult(operation);
+      }
+      const marked = await writeCredentialJournalState(
+        intent,
+        'failed_compensated',
+      );
+      if (!marked.ok) {
+        return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+      }
+      return clearCredentialJournal(marked.journal, operation);
+    }
+
+    if (intent.state === 'prepared') return compensateIfSafe();
+
+    if (intent.state === 'credential_write_pending') {
+      if (!secure.found) return compensateIfSafe();
+      if (!secure.valid) {
+        await writeCredentialJournalState(intent, 'manual_recovery');
+        return manualRecoveryResult(operation);
+      }
+      const marked = await writeCredentialJournalState(
+        intent,
+        'credential_verified',
+      );
+      if (!marked.ok) {
+        return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+      }
+      return credentialJournalRecovery(marked.journal);
+    }
+
+    if (intent.state === 'failed_compensated') {
+      if (!priorMatches || secure.found) {
+        await writeCredentialJournalState(intent, 'manual_recovery');
+        return manualRecoveryResult(operation);
+      }
+      return clearCredentialJournal(intent, operation);
+    }
+
+    if (!secure.found || !secure.valid) {
+      await writeCredentialJournalState(intent, 'manual_recovery');
+      return manualRecoveryResult(operation);
+    }
+
+    if (intent.state === 'credential_verified') {
+      const marked = await writeCredentialJournalState(
+        intent,
+        'async_write_pending',
+      );
+      if (!marked.ok) {
+        return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+      }
+      return credentialJournalRecovery(marked.journal);
+    }
+
+    if (
+      intent.state === 'async_write_pending' ||
+      intent.state === 'async_verified' ||
+      intent.state === 'committed'
+    ) {
+      const allKnown = intent.affectedKeys.every(
+        (key) =>
+          currentValues[key] === intent.priorValues[key] ||
+          currentValues[key] === intent.desiredValues[key],
+      );
+      if (!allKnown) {
+        await writeCredentialJournalState(intent, 'manual_recovery');
+        return manualRecoveryResult(operation);
+      }
+
+      if (!desiredMatches) {
+        for (const key of intent.affectedKeys) {
+          try {
+            await writeRaw(
+              key,
+              intent.desiredValues[key],
+              'replay-credential-operation',
+            );
+            if (
+              (await readRaw(key, 'verify-credential-operation')) !==
+              intent.desiredValues[key]
+            ) {
+              return incompleteJournalResult(operation, key);
+            }
+          } catch (_error) {
+            return incompleteJournalResult(operation, key);
+          }
+        }
+      }
+
+      if (intent.state === 'async_write_pending') {
+        const marked = await writeCredentialJournalState(
+          intent,
+          'async_verified',
+        );
+        if (!marked.ok) {
+          return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+        }
+        return credentialJournalRecovery(marked.journal);
+      }
+      if (intent.state === 'async_verified') {
+        const marked = await writeCredentialJournalState(intent, 'committed');
+        if (!marked.ok) {
+          return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+        }
+        return credentialJournalRecovery(marked.journal);
+      }
+      return clearCredentialJournal(intent, operation);
+    }
+
+    await writeCredentialJournalState(intent, 'manual_recovery');
+    return manualRecoveryResult(operation);
+  }
+
   async function reconcileJournalWithExclusiveGate() {
     let observedJournal;
     try {
@@ -252,9 +579,15 @@ function createStorageFoundation(storage = resolveAsyncStorage()) {
 
     if (!observedJournal) return success({ reconciled: false });
 
-    return coordinator.withKeys(
-      [STORAGE_KEYS.journal, ...observedJournal.affectedKeys],
-      async () => {
+    const lockKeys = [
+      STORAGE_KEYS.journal,
+      ...observedJournal.affectedKeys,
+    ];
+    if (observedJournal.type === 'credential-v1') {
+      lockKeys.push(`secure:${observedJournal.secureKey}`);
+    }
+
+    return coordinator.withKeys(lockKeys, async () => {
         let currentJournal;
         try {
           currentJournal = await readJournal();
@@ -273,6 +606,10 @@ function createStorageFoundation(storage = resolveAsyncStorage()) {
             'reconcile-journal',
             STORAGE_KEYS.journal,
           );
+        }
+
+        if (currentJournal.type === 'credential-v1') {
+          return credentialJournalRecovery(currentJournal);
         }
 
         let needsReplay = currentJournal.state === 'prepared';
@@ -334,8 +671,7 @@ function createStorageFoundation(storage = resolveAsyncStorage()) {
         }
 
         return success({ reconciled: true });
-      },
-    );
+      });
   }
 
   async function reconcileJournal() {
@@ -901,6 +1237,247 @@ function createStorageFoundation(storage = resolveAsyncStorage()) {
     }
   }
 
+  async function runCredentialOperation({
+    operationId,
+    kind,
+    userId,
+    credential,
+    keys,
+    prepare,
+  } = {}) {
+    const operation = 'credential-operation';
+    const affectedKeys = Array.isArray(keys) ? [...new Set(keys)].sort() : [];
+    const expectedKeys =
+      kind === 'registerUser'
+        ? [STORAGE_KEYS.session, STORAGE_KEYS.users].sort()
+        : kind === 'bootstrapAdministrator'
+          ? [STORAGE_KEYS.bootstrap, STORAGE_KEYS.users].sort()
+          : [];
+    if (
+      !initialized ||
+      typeof operationId !== 'string' ||
+      operationId.trim().length === 0 ||
+      !expectedKeys.length ||
+      affectedKeys.join('\0') !== expectedKeys.join('\0') ||
+      typeof userId !== 'string' ||
+      userId.trim().length === 0 ||
+      typeof prepare !== 'function' ||
+      !validateCredential(credential, userId, operationId)
+    ) {
+      return failure(
+        initialized ? 'INVALID_VALUE' : 'STORAGE_NOT_INITIALIZED',
+        operation,
+      );
+    }
+    if (
+      !credentialStore ||
+      typeof credentialStore.read !== 'function' ||
+      typeof credentialStore.create !== 'function'
+    ) {
+      return failure('CREDENTIAL_STORE_UNAVAILABLE', operation);
+    }
+
+    const secureKey = `${CREDENTIAL_KEY_PREFIX}${userId}`;
+    try {
+      const releaseGate = await coordinator.acquireExclusive();
+      let prepared = false;
+      try {
+        const recovery = await reconcileJournalWithExclusiveGate();
+        if (!recovery.ok) return recovery;
+
+        const result = await coordinator.withKeys(
+          [
+            STORAGE_KEYS.journal,
+            ...affectedKeys,
+            `secure:${secureKey}`,
+          ],
+          async () => {
+            let existingJournal;
+            try {
+              existingJournal = await readJournal();
+            } catch (_error) {
+              return failure(
+                'INTEGRITY_VIOLATION',
+                operation,
+                STORAGE_KEYS.journal,
+              );
+            }
+            if (existingJournal) {
+              return failure(
+                'INTEGRITY_VIOLATION',
+                operation,
+                STORAGE_KEYS.journal,
+              );
+            }
+
+            const existingCredential = await credentialStore.read(userId);
+            if (!existingCredential.ok) {
+              return failure(
+                'CREDENTIAL_STORE_UNAVAILABLE',
+                operation,
+                secureKey,
+              );
+            }
+            if (existingCredential.found) {
+              return failure('CONFLICT', operation, secureKey);
+            }
+
+            const priorValues = {};
+            const currentValues = {};
+            for (const key of affectedKeys) {
+              let raw;
+              try {
+                raw = await readRaw(key, operation);
+              } catch (error) {
+                return resultFromException(
+                  error,
+                  operation,
+                  key,
+                  'STORAGE_READ_FAILED',
+                );
+              }
+              const parsed = parseJson(raw, operation, key);
+              if (!parsed.ok) return parsed;
+              if (parsed.data.found) {
+                const valid = validateStorageValue(
+                  key,
+                  parsed.data.value,
+                  operation,
+                );
+                if (!valid.ok) return valid;
+              }
+              priorValues[key] = raw;
+              currentValues[key] = parsed.data;
+            }
+
+            let desiredValues;
+            try {
+              desiredValues = await prepare(currentValues);
+            } catch (error) {
+              return resultFromException(error, operation, null, 'INVALID_VALUE');
+            }
+            if (
+              desiredValues === null ||
+              typeof desiredValues !== 'object' ||
+              Array.isArray(desiredValues) ||
+              Object.keys(desiredValues).sort().join('\0') !==
+                affectedKeys.join('\0')
+            ) {
+              return failure('INVALID_VALUE', operation);
+            }
+
+            const serializedDesired = {};
+            for (const key of affectedKeys) {
+              const serialized = serializeStorageValue(
+                key,
+                desiredValues[key],
+                operation,
+              );
+              if (!serialized.ok) return serialized;
+              serializedDesired[key] = serialized.data.raw;
+            }
+
+            const intent = {
+              type: 'credential-v1',
+              schemaVersion: STORAGE_SCHEMA_VERSION,
+              operationId,
+              kind,
+              state: 'prepared',
+              affectedKeys,
+              priorValues,
+              desiredValues: serializedDesired,
+              secureAction: 'create',
+              userId,
+              secureKey,
+              createdAt: new Date().toISOString(),
+            };
+            try {
+              await writeRaw(
+                STORAGE_KEYS.journal,
+                JSON.stringify(intent),
+                'prepare-credential-journal',
+              );
+            } catch (_error) {
+              try {
+                const persisted = await readJournal();
+                if (
+                  persisted &&
+                  persisted.type === 'credential-v1' &&
+                  persisted.operationId === operationId
+                ) {
+                  return incompleteJournalResult(
+                    operation,
+                    STORAGE_KEYS.journal,
+                  );
+                }
+                return failure(
+                  'STORAGE_WRITE_FAILED',
+                  operation,
+                  STORAGE_KEYS.journal,
+                );
+              } catch (_readError) {
+                return failure(
+                  'INTEGRITY_VIOLATION',
+                  operation,
+                  STORAGE_KEYS.journal,
+                );
+              }
+            }
+
+            let persistedIntent;
+            try {
+              persistedIntent = await readJournal();
+            } catch (_error) {
+              return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+            }
+            if (
+              !persistedIntent ||
+              persistedIntent.type !== 'credential-v1' ||
+              persistedIntent.operationId !== operationId ||
+              persistedIntent.state !== 'prepared'
+            ) {
+              return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+            }
+
+            const pending = await writeCredentialJournalState(
+              persistedIntent,
+              'credential_write_pending',
+            );
+            if (!pending.ok) {
+              return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+            }
+            prepared = true;
+
+            let created;
+            try {
+              created = await credentialStore.create(userId, credential);
+            } catch (_error) {
+              return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+            }
+            if (!created || created.ok !== true) {
+              return incompleteJournalResult(operation, STORAGE_KEYS.journal);
+            }
+            return success({ operationId, prepared: true });
+          },
+        );
+        if (!result.ok || !prepared) return result;
+
+        const reconciled = await reconcileJournalWithExclusiveGate();
+        if (!reconciled.ok) return reconciled;
+        return success({ operationId, committed: true });
+      } finally {
+        releaseGate();
+      }
+    } catch (error) {
+      return resultFromException(
+        error,
+        operation,
+        STORAGE_KEYS.journal,
+        'INTEGRITY_VIOLATION',
+      );
+    }
+  }
+
   return {
     initializeStorage,
     mutateCollection,
@@ -909,6 +1486,7 @@ function createStorageFoundation(storage = resolveAsyncStorage()) {
     readValues,
     reconcileJournal,
     removeValue,
+    runCredentialOperation,
     runJournaledOperation,
     saveCollection,
     writeValue,
@@ -919,7 +1497,9 @@ let defaultFoundation;
 
 function getDefaultFoundation() {
   if (!defaultFoundation) {
-    defaultFoundation = createStorageFoundation();
+    defaultFoundation = createStorageFoundation(undefined, {
+      credentialStore: createPlatformSecureCredentialStore(),
+    });
   }
   return defaultFoundation;
 }
@@ -932,6 +1512,7 @@ const defaultMethods = [
   'readValues',
   'reconcileJournal',
   'removeValue',
+  'runCredentialOperation',
   'runJournaledOperation',
   'saveCollection',
   'writeValue',

@@ -8,22 +8,13 @@ const { createMemoryStorage } = require('./support/createMemoryStorage');
 const TIMESTAMP = '2026-03-01T12:00:00.000Z';
 
 function createUser(id, email, index = 0, overrides = {}) {
-  const saltPrefix = String.fromCharCode(65 + (index % 26));
   return {
     id,
     fullName: `User ${id}`,
     emailNormalized: email,
-    role: 'regularUser',
+    role: 'USER',
     accountStatus: 'active',
     authVersion: 1,
-    passwordCredential: {
-      algorithm: 'test-credential-v1',
-      parametersVersion: 1,
-      parameters: {},
-      salt: `${saltPrefix}${'A'.repeat(21)}`,
-      derivedKey: 'A'.repeat(43),
-      updatedAt: TIMESTAMP,
-    },
     createdAt: TIMESTAMP,
     updatedAt: TIMESTAMP,
     ...overrides,
@@ -105,7 +96,8 @@ test('findByEmail normalizes case and surrounding whitespace', async () => {
 
   assert.equal(result.ok, true);
   assert.equal(result.data.id, user.id);
-  assert.deepEqual(result.data.passwordCredential, user.passwordCredential);
+  assert.equal(result.data.role, 'USER');
+  assert.equal('passwordCredential' in result.data, false);
 });
 
 test('findByEmail returns NOT_FOUND when no normalized address matches', async () => {
@@ -120,8 +112,6 @@ test('findByEmail returns NOT_FOUND when no normalized address matches', async (
 test('create stores a caller-ID user and returns no credential material', async () => {
   const { repository, storage } = await initializedRepository();
   const user = createUser('user-1', 'user1@example.test');
-  Object.freeze(user.passwordCredential.parameters);
-  Object.freeze(user.passwordCredential);
   Object.freeze(user);
 
   const result = await repository.create(user);
@@ -130,8 +120,8 @@ test('create stores a caller-ID user and returns no credential material', async 
   assert.equal(result.data.id, 'user-1');
   assert.equal('passwordCredential' in result.data, false);
   const savedUser = storedUsers(storage)[0];
-  assert.deepEqual(savedUser.passwordCredential, user.passwordCredential);
   assert.equal('password' in savedUser, false);
+  assert.equal('passwordCredential' in savedUser, false);
 });
 
 test('create rejects duplicate IDs and normalized emails', async () => {
@@ -151,22 +141,24 @@ test('create rejects duplicate IDs and normalized emails', async () => {
   assert.equal(duplicateEmail.error.code, 'CONFLICT');
 });
 
-test('create rejects invalid records and plaintext password fields', async () => {
+test('create rejects invalid records and embedded credential material', async () => {
   const { repository, storage } = await initializedRepository();
-  const missingCredential = createUser('user-1', 'user1@example.test');
-  delete missingCredential.passwordCredential;
   const plaintextPassword = {
-    ...createUser('user-2', 'user2@example.test', 1),
+    ...createUser('user-1', 'user1@example.test'),
     password: 'must-not-persist',
   };
+  const embeddedCredential = {
+    ...createUser('user-2', 'user2@example.test'),
+    passwordCredential: { derivedKey: 'must-not-persist' },
+  };
 
-  const missing = await repository.create(missingCredential);
   const plaintext = await repository.create(plaintextPassword);
+  const credential = await repository.create(embeddedCredential);
 
-  assert.equal(missing.ok, false);
-  assert.equal(missing.error.code, 'INVALID_RECORD');
   assert.equal(plaintext.ok, false);
   assert.equal(plaintext.error.code, 'INVALID_RECORD');
+  assert.equal(credential.ok, false);
+  assert.equal(credential.error.code, 'INVALID_RECORD');
   assert.deepEqual(storedUsers(storage), []);
 });
 
@@ -188,7 +180,6 @@ test('update applies a patch while retaining immutable and unknown existing fiel
   assert.equal(result.data.createdAt, user.createdAt);
   const savedUser = storedUsers(storage)[0];
   assert.deepEqual(savedUser.legacyProperty, { retained: true });
-  assert.equal(savedUser.passwordCredential.salt, user.passwordCredential.salt);
 });
 
 test('update returns NOT_FOUND when the target user is missing', async () => {

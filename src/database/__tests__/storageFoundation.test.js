@@ -6,13 +6,92 @@ const {
 } = require('../asyncStorageAdapter');
 const { StorageCoordinator } = require('../storageCoordinator');
 const { STORAGE_KEYS } = require('../../constants/storageKeys');
+const { CREDENTIAL_KEY_PREFIX } = require('../secureCredentialStore');
 const { createMemoryStorage } = require('./support/createMemoryStorage');
 
-async function initializedFoundation(storage = createMemoryStorage()) {
-  const foundation = createStorageFoundation(storage);
+async function initializedFoundation(storage = createMemoryStorage(), options = {}) {
+  const foundation = createStorageFoundation(storage, options);
   const initialized = await foundation.initializeStorage();
   assert.equal(initialized.ok, true);
   return { foundation, storage };
+}
+
+function createMemoryCredentialStore() {
+  const values = new Map();
+  return {
+    values,
+    async read(userId) {
+      if (!values.has(userId)) {
+        return { ok: true, found: false, credential: null };
+      }
+      return {
+        ok: true,
+        found: true,
+        credential: JSON.parse(values.get(userId)),
+      };
+    },
+    async create(userId, credential) {
+      if (values.has(userId)) return { ok: false, code: 'CREDENTIAL_CONFLICT' };
+      values.set(userId, JSON.stringify(credential));
+      return { ok: true, credential };
+    },
+  };
+}
+
+function credentialFor(userId, operationId) {
+  return {
+    userId,
+    algorithm: 'PBKDF2-HMAC-SHA-256',
+    parametersVersion: 1,
+    parameters: { iterations: 600000, outputLength: 32 },
+    salt: 'AAAAAAAAAAAAAAAAAAAAAA',
+    derivedKey: 'A'.repeat(43),
+    updatedAt: '2026-03-01T12:00:00.000Z',
+    operationId,
+  };
+}
+
+function credentialJournalFor(userId, operationId, state) {
+  const affectedKeys = [STORAGE_KEYS.session, STORAGE_KEYS.users].sort();
+  const user = userForTransaction(userId, 'recovery@example.test');
+  const session = {
+    userId,
+    authVersion: 1,
+    issuedAt: '2026-03-01T12:00:00.000Z',
+  };
+  return {
+    type: 'credential-v1',
+    schemaVersion: STORAGE_SCHEMA_VERSION,
+    operationId,
+    kind: 'registerUser',
+    state,
+    affectedKeys,
+    priorValues: {
+      [STORAGE_KEYS.session]: null,
+      [STORAGE_KEYS.users]: null,
+    },
+    desiredValues: {
+      [STORAGE_KEYS.session]: JSON.stringify(session),
+      [STORAGE_KEYS.users]: JSON.stringify([user]),
+    },
+    secureAction: 'create',
+    userId,
+    secureKey: `${CREDENTIAL_KEY_PREFIX}${userId}`,
+    createdAt: '2026-03-01T12:00:00.000Z',
+  };
+}
+
+function userForTransaction(userId, email) {
+  return {
+    id: userId,
+    fullName: 'Ada Lovelace',
+    emailNormalized: email,
+    role: 'USER',
+    accountStatus: 'active',
+    authVersion: 1,
+    createdAt: '2026-03-01T12:00:00.000Z',
+    updatedAt: '2026-03-01T12:00:00.000Z',
+  };
 }
 
 test('missing collections are distinguishable from empty collections', async () => {
@@ -289,6 +368,323 @@ test('replays an incomplete journal before allowing a collection read', async ()
       [STORAGE_KEYS.tasks]: [{ id: 't-1' }],
       [STORAGE_KEYS.users]: [{ id: 'u-1' }],
     }),
+  });
+
+  test('coordinates a SecureStore credential and ordinary registration data', async () => {
+    const storage = createMemoryStorage();
+    const credentialStore = createMemoryCredentialStore();
+    const { foundation } = await initializedFoundation(storage, {
+      credentialStore,
+    });
+    const operationId = 'operation-register-1';
+    const userId = 'user-register-1';
+    const credential = credentialFor(userId, operationId);
+
+    const result = await foundation.runCredentialOperation({
+      operationId,
+      kind: 'registerUser',
+      userId,
+      credential,
+      keys: [STORAGE_KEYS.users, STORAGE_KEYS.session],
+      prepare: () => ({
+        [STORAGE_KEYS.users]: [
+          userForTransaction(userId, 'ada@example.test'),
+        ],
+        [STORAGE_KEYS.session]: {
+          userId,
+          authVersion: 1,
+          issuedAt: '2026-03-01T12:00:00.000Z',
+        },
+      }),
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.data.committed, true);
+    assert.equal(credentialStore.values.has(userId), true);
+    assert.deepEqual(
+      JSON.parse(storage.values.get(STORAGE_KEYS.users)),
+      [userForTransaction(userId, 'ada@example.test')],
+    );
+    assert.equal(storage.values.has(STORAGE_KEYS.journal), false);
+  });
+
+  test('retains a cross-store journal after a partial AsyncStorage write and replays it', async () => {
+    const storage = createMemoryStorage();
+    const credentialStore = createMemoryCredentialStore();
+    const { foundation } = await initializedFoundation(storage, {
+      credentialStore,
+    });
+    const operationId = 'operation-register-2';
+    const userId = 'user-register-2';
+    const credential = credentialFor(userId, operationId);
+    storage.failSetOnce.add(STORAGE_KEYS.users);
+
+    const interrupted = await foundation.runCredentialOperation({
+      operationId,
+      kind: 'registerUser',
+      userId,
+      credential,
+      keys: [STORAGE_KEYS.users, STORAGE_KEYS.session],
+      prepare: () => ({
+        [STORAGE_KEYS.users]: [
+          userForTransaction(userId, 'grace@example.test'),
+        ],
+        [STORAGE_KEYS.session]: {
+          userId,
+          authVersion: 1,
+          issuedAt: '2026-03-01T12:00:00.000Z',
+        },
+      }),
+    });
+
+    assert.equal(interrupted.ok, false);
+    assert.equal(interrupted.error.code, 'INCOMPLETE_OPERATION');
+    const journal = JSON.parse(storage.values.get(STORAGE_KEYS.journal));
+    assert.equal(journal.type, 'credential-v1');
+    assert.equal(journal.state, 'async_write_pending');
+    assert.equal(JSON.stringify(journal).includes(credential.derivedKey), false);
+    assert.equal(JSON.stringify(journal).includes(credential.salt), false);
+
+    const recovered = await foundation.reconcileJournal();
+
+    assert.equal(recovered.ok, true);
+    assert.deepEqual(
+      JSON.parse(storage.values.get(STORAGE_KEYS.users)),
+      [userForTransaction(userId, 'grace@example.test')],
+    );
+    assert.equal(storage.values.has(STORAGE_KEYS.journal), false);
+  });
+
+  test('recovers each cross-store journal state safely', async (t) => {
+    const cases = [
+      { state: 'prepared', credential: false, complete: false },
+      { state: 'credential_write_pending', credential: false, complete: false },
+      { state: 'credential_write_pending', credential: true, complete: true },
+      { state: 'credential_verified', credential: true, complete: true },
+      { state: 'async_write_pending', credential: true, partial: true, complete: true },
+      { state: 'async_verified', credential: true, complete: true },
+      { state: 'committed', credential: true, complete: true },
+      { state: 'failed_compensated', credential: false, complete: false },
+      { state: 'manual_recovery', credential: true, manual: true },
+    ];
+
+    for (const [index, scenario] of cases.entries()) {
+      await t.test(
+        `${scenario.state} (${index + 1})`,
+        async () => {
+          const storage = createMemoryStorage();
+          const credentialStore = createMemoryCredentialStore();
+          const { foundation } = await initializedFoundation(storage, {
+            credentialStore,
+          });
+          const userId = `user-recovery-${index}`;
+          const operationId = `operation-recovery-${index}`;
+          const intent = credentialJournalFor(
+            userId,
+            operationId,
+            scenario.state,
+          );
+          storage.values.set(STORAGE_KEYS.journal, JSON.stringify(intent));
+          if (scenario.credential) {
+            credentialStore.values.set(
+              userId,
+              JSON.stringify(credentialFor(userId, operationId)),
+            );
+          }
+          if (scenario.partial) {
+            storage.values.set(
+              STORAGE_KEYS.users,
+              intent.desiredValues[STORAGE_KEYS.users],
+            );
+          }
+          if (
+            scenario.state === 'async_verified' ||
+            scenario.state === 'committed'
+          ) {
+            for (const key of intent.affectedKeys) {
+              storage.values.set(key, intent.desiredValues[key]);
+            }
+          }
+
+          const recovered = await foundation.reconcileJournal();
+
+          if (scenario.manual) {
+            assert.equal(recovered.ok, false);
+            assert.equal(
+              recovered.error.code,
+              'MANUAL_RECOVERY_REQUIRED',
+            );
+            assert.equal(storage.values.has(STORAGE_KEYS.journal), true);
+            return;
+          }
+
+          assert.equal(recovered.ok, true);
+          assert.equal(storage.values.has(STORAGE_KEYS.journal), false);
+          if (scenario.complete) {
+            assert.deepEqual(
+              JSON.parse(storage.values.get(STORAGE_KEYS.users)),
+              [userForTransaction(userId, 'recovery@example.test')],
+            );
+            assert.deepEqual(
+              JSON.parse(storage.values.get(STORAGE_KEYS.session)),
+              {
+                userId,
+                authVersion: 1,
+                issuedAt: '2026-03-01T12:00:00.000Z',
+              },
+            );
+          } else {
+            assert.equal(storage.values.has(STORAGE_KEYS.users), false);
+            assert.equal(storage.values.has(STORAGE_KEYS.session), false);
+          }
+        },
+      );
+    }
+  });
+
+  test('recovers an ambiguous SecureStore create that persisted before failing', async () => {
+    const storage = createMemoryStorage();
+    const credentialStore = createMemoryCredentialStore();
+    const createCredential = credentialStore.create.bind(credentialStore);
+    credentialStore.create = async (userId, credential) => {
+      await createCredential(userId, credential);
+      return { ok: false, code: 'CREDENTIAL_WRITE_UNCERTAIN' };
+    };
+    const { foundation } = await initializedFoundation(storage, {
+      credentialStore,
+    });
+    const userId = 'user-uncertain-write';
+    const operationId = 'operation-uncertain-write';
+    const result = await foundation.runCredentialOperation({
+      operationId,
+      kind: 'registerUser',
+      userId,
+      credential: credentialFor(userId, operationId),
+      keys: [STORAGE_KEYS.users, STORAGE_KEYS.session],
+      prepare: () => ({
+        [STORAGE_KEYS.users]: [
+          userForTransaction(userId, 'uncertain@example.test'),
+        ],
+        [STORAGE_KEYS.session]: {
+          userId,
+          authVersion: 1,
+          issuedAt: '2026-03-01T12:00:00.000Z',
+        },
+      }),
+    });
+
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'INCOMPLETE_OPERATION');
+    const recovered = await foundation.reconcileJournal();
+
+    assert.equal(recovered.ok, true);
+    assert.equal(storage.values.has(STORAGE_KEYS.journal), false);
+    assert.deepEqual(
+      JSON.parse(storage.values.get(STORAGE_KEYS.users)),
+      [userForTransaction(userId, 'uncertain@example.test')],
+    );
+  });
+
+  test('retains the journal after an ambiguous SecureStore read and retries safely', async () => {
+    const storage = createMemoryStorage();
+    const credentialStore = createMemoryCredentialStore();
+    const { foundation } = await initializedFoundation(storage, {
+      credentialStore,
+    });
+    const userId = 'user-uncertain-read';
+    const operationId = 'operation-uncertain-read';
+    storage.failSetOnce.add(STORAGE_KEYS.users);
+
+    const interrupted = await foundation.runCredentialOperation({
+      operationId,
+      kind: 'registerUser',
+      userId,
+      credential: credentialFor(userId, operationId),
+      keys: [STORAGE_KEYS.users, STORAGE_KEYS.session],
+      prepare: () => ({
+        [STORAGE_KEYS.users]: [
+          userForTransaction(userId, 'retry@example.test'),
+        ],
+        [STORAGE_KEYS.session]: {
+          userId,
+          authVersion: 1,
+          issuedAt: '2026-03-01T12:00:00.000Z',
+        },
+      }),
+    });
+    assert.equal(interrupted.ok, false);
+    credentialStore.read = async () => ({
+      ok: false,
+      code: 'CREDENTIAL_STORE_UNAVAILABLE',
+    });
+
+    const blocked = await foundation.reconcileJournal();
+
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.error.code, 'MANUAL_RECOVERY_REQUIRED');
+    assert.equal(storage.values.has(STORAGE_KEYS.journal), true);
+    assert.equal(storage.values.has(STORAGE_KEYS.users), false);
+
+    credentialStore.read = async (currentUserId) => {
+      if (!credentialStore.values.has(currentUserId)) {
+        return { ok: true, found: false, credential: null };
+      }
+      return {
+        ok: true,
+        found: true,
+        credential: JSON.parse(credentialStore.values.get(currentUserId)),
+      };
+    };
+    const recovered = await foundation.reconcileJournal();
+
+    assert.equal(recovered.ok, true);
+    assert.equal(storage.values.has(STORAGE_KEYS.journal), false);
+  });
+
+  test('blocks malformed secure credentials and conflicting ordinary state', async (t) => {
+    for (const conflict of ['malformed-secure', 'unexpected-user-state']) {
+      await t.test(conflict, async () => {
+        const storage = createMemoryStorage();
+        const credentialStore = createMemoryCredentialStore();
+        const { foundation } = await initializedFoundation(storage, {
+          credentialStore,
+        });
+        const userId = `user-conflict-${conflict}`;
+        const operationId = `operation-conflict-${conflict}`;
+        const intent = credentialJournalFor(
+          userId,
+          operationId,
+          'async_write_pending',
+        );
+        storage.values.set(STORAGE_KEYS.journal, JSON.stringify(intent));
+        if (conflict === 'malformed-secure') {
+          credentialStore.values.set(userId, '{not-json');
+        } else {
+          credentialStore.values.set(
+            userId,
+            JSON.stringify(credentialFor(userId, operationId)),
+          );
+          storage.values.set(
+            STORAGE_KEYS.users,
+            JSON.stringify([
+              userForTransaction(userId, 'unexpected@example.test'),
+            ]),
+          );
+        }
+
+        const blocked = await foundation.reconcileJournal();
+
+        assert.equal(blocked.ok, false);
+        assert.equal(blocked.error.code, 'MANUAL_RECOVERY_REQUIRED');
+        assert.equal(storage.values.has(STORAGE_KEYS.journal), true);
+        if (conflict === 'unexpected-user-state') {
+          assert.deepEqual(
+            JSON.parse(storage.values.get(STORAGE_KEYS.users)),
+            [userForTransaction(userId, 'unexpected@example.test')],
+          );
+        }
+      });
+    }
   });
   assert.equal(operation.ok, false);
   assert.equal(operation.error.code, 'INCOMPLETE_OPERATION');

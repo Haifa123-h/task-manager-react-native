@@ -20,7 +20,7 @@ This register records the agreed working specification for the initial applicati
 
 - **Decision:** Use AsyncStorage as the initial local, offline-first key-value persistence layer, with structured JSON and dedicated persistence modules using validated collection read-modify-save operations.
 - **Reason:** This is the agreed working project specification and follows the course Lab 03 approach with stronger validation, error handling, identifiers, and ownership checks.
-- **Consequences / trade-offs:** AsyncStorage is not relational SQL. It lacks SQL querying, relational constraints, server authorization, and cloud synchronization. Multi-record consistency and migration need explicit handling. AsyncStorage is not yet listed in `package.json` and is not implemented.
+- **Consequences / trade-offs:** AsyncStorage is not relational SQL. It lacks SQL querying, relational constraints, server authorization, and cloud synchronization. The storage foundation and repositories are implemented; multi-record consistency uses a recoverable journal, not a transaction. Legacy-data migration remains unimplemented and must be completed before existing installations are supported.
 - **Status:** Confirmed and final for the working project. Whether this satisfies the formal course database requirement remains an academic validation question; it does not reopen the selected provider.
 
 ## D4 — Monitor-only administrator permissions
@@ -75,7 +75,7 @@ The following decisions are confirmed for the working project specification, but
 - **AsyncStorage and the course database requirement:** AsyncStorage is the final approved persistence technology for this project and will not be reconsidered. The supplied formal design report specifies SQLite, so instructor confirmation is needed to establish whether this deviation satisfies the course database requirement.
 - **Administrator permissions versus formal design:** The formal design grants administrators broader permissions, including account/category management and application-wide task views. The working specification limits administrators to monitoring registered users and aggregate statistics. The instructor must confirm acceptance of this permission change.
 - **Other material model differences:** The working model includes projects, Low/Medium/High priority, personal categories, and recoverable soft deletion; these are absent or differ from the supplied formal model. Confirm that the course accepts these deviations before final academic submission.
-- **Other academic deviations:** Review other differences between the working specification and formal design with the instructor only where course acceptance is affected. M2-A record shapes, migration/recovery approach, and reminder lifecycle are specified in the design documents; Expo-compatible crypto APIs, calibrated PBKDF2 work factor, identifier generation, and platform notification API behavior remain implementation dependencies for M2-B.
+- **Other academic deviations:** Review other differences between the working specification and formal design with the instructor only where course acceptance is affected. M2-A record shapes, migration/recovery approach, and reminder lifecycle are specified in the design documents; Android-compatible crypto APIs, calibrated PBKDF2 work factor, identifier generation, and Android notification API behavior remain implementation dependencies for M2-B.
 
 No instructor approval is currently recorded in this register. Until validation is received, the decisions above remain the working project direction and the formal design remains a separate historical reference.
 
@@ -105,10 +105,12 @@ is in [ARCHITECTURE.md](ARCHITECTURE.md).
   never plaintext passwords or reusable password-derived session credentials.
 - **Reason:** Passwords must not be recoverable directly from local storage.
 - **Consequences / trade-offs:** M2-B must verify Expo SDK 58-compatible random
-  and PBKDF2 APIs/libraries and calibrate the iteration count. Local authentication
-  remains vulnerable to device-owner access, offline guessing, and storage edits.
+  and PBKDF2 APIs/libraries and select a measured MVP work factor. Local
+  authentication remains vulnerable to device-owner access, offline guessing,
+  and storage edits.
 - **Status:** Algorithm and credential format confirmed for M2-A; compatible
-  implementation and calibrated parameters remain M2-B dependencies.
+  implementation and the MVP parameters are recorded in D19; platform
+  verification remains an implementation gate.
 
 ## D11 — Persistent session with launch and operation revalidation
 
@@ -207,3 +209,51 @@ is in [ARCHITECTURE.md](ARCHITECTURE.md).
   not UTF-16 code units, and use these limits consistently at service and
   persistence boundaries.
 - **Status:** Confirmed for M2-A design.
+
+## D18 — Android and iOS project scope (2026-12-02; revised 2026-12-04)
+
+- **Decision:** TaskManagerRN is an Android and iOS academic React Native
+  application. Both platforms are required and supported delivery targets. The
+  project uses Expo-managed React Native, JavaScript, React Navigation v7,
+  AsyncStorage 2.2.0 for ordinary application data, SecureStore for sensitive
+  credentials, and the approved PBKDF2-HMAC-SHA-256 credential design. Web is
+  out of scope.
+- **Reason:** The project owner reaffirmed Android and iOS as the approved
+  targets and authorized MVP implementation to continue while the isolated iOS
+  cryptography validation is arranged.
+- **Consequences / trade-offs:** Keep business rules and authentication
+  contracts shared, with platform-compatible adapters for native storage and
+  cryptography. Verify Android and iOS builds and runtime behavior separately;
+  Android evidence does not establish iOS compatibility. The pending iOS
+  cryptography build and test are required before claiming cross-platform
+  cryptographic validation or release acceptance, but do not block development
+  of shared authentication and task-management code. The MVP PBKDF2 profile is
+  recorded in D19. Development may use Windows/Android tools and a macOS/Xcode
+  environment when available; iOS simulator verification does not by itself
+  require Apple Developer membership or distribution signing.
+- **Status:** Approved project-level scope; iOS cryptography validation pending.
+
+## D19 — MVP PBKDF2 credential profile (2026-12-04)
+
+- **Decision:** Configure credential format version 1 as PBKDF2-HMAC-SHA-256
+  with 600,000 iterations, a 32-byte derived verifier, and a fresh 16-byte
+  cryptographically random salt. Passwords are encoded as exact UTF-8 bytes.
+  Expo Crypto's asynchronous secure-random API supplies the salt; Quick Crypto
+  supplies asynchronous native PBKDF2 and fixed-length verifier comparison.
+- **Reason:** OWASP's Password Storage Cheat Sheet lists 600,000 iterations
+  for PBKDF2-HMAC-SHA-256 as its recommended work factor (including its
+  FIPS-140 guidance). The existing Android release-emulator evaluation measured this
+  profile at median 281.7 ms and nearest-rank p95 390.4 ms over five measured
+  derivations, with JavaScript/UI heartbeat activity during the derivations.
+- **Consequences / trade-offs:** This is the selected MVP profile, not a claim
+  of FIPS compliance, security certification, optimal work factor, or
+  production-grade local authentication. The benchmark is one Android x86_64
+  emulator with five samples; it is not physical-device evidence. Reuse the
+  same profile on Android and iOS; do not silently lower or vary it by
+  platform. Validate the main app's native Android path and run actual iOS
+  build/runtime tests before claiming either platform's authentication
+  compatibility. Review the profile explicitly if representative-device
+  measurements show it is unsuitable. Reference:
+  [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#pbkdf2).
+- **Status:** Selected for the fresh-install MVP; root-app native verification
+  remains required. Legacy credential/data migration is deferred.
