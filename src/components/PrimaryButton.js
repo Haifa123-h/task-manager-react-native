@@ -1,13 +1,16 @@
 import { Pressable, StyleSheet, Text } from 'react-native';
 
-export default function PrimaryButton({ title, onPress }) {
+export default function PrimaryButton({ title, onPress, disabled = false }) {
   return (
     <Pressable
       accessibilityLabel={title}
       accessibilityRole="button"
       onPress={onPress}
+      disabled={disabled}
+      accessibilityState={{ disabled }}
       style={({ pressed }) => [
         styles.button,
+        disabled && styles.disabled,
         pressed && styles.pressed,
       ]}
     >
@@ -38,5 +41,8 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.85,
     transform: [{ scale: 0.99 }],
+  },
+  disabled: {
+    opacity: 0.55,
   },
 });

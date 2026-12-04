@@ -1,7 +1,9 @@
-# M2-A Authentication and Session Design
+# M2-A Cross-Platform Authentication and Session Design
 
-This document specifies proposed local authentication and navigation integration.
-It does not implement authentication, sessions, AsyncStorage, or navigation.
+This document records the approved local authentication and navigation design
+for Android and iOS. The shared service/storage foundation and MVP credential
+profile are implemented; root-app native platform verification remains
+outstanding.
 
 User and reminder fields are defined in [DATA_MODEL.md](DATA_MODEL.md),
 persistence and recovery contracts in [STORAGE_DESIGN.md](STORAGE_DESIGN.md),
@@ -20,14 +22,16 @@ records must still avoid over-disclosure in the app UI, but local storage remain
 tamperable.
 
 This design enforces application-level least privilege: public registration
-always sets `role=regularUser`; administrator operations expose registered-user
+always sets `role=USER`; `ADMINISTRATOR` operations expose registered-user
 monitoring and aggregate statistics only; personal task details are not returned
 to administrator screens or services. These checks remain bypassable by a device
 owner and are not a server security boundary.
 
 ## Password credential derivation
 
-Store a `passwordCredential` object on User with:
+Store a separate Credential record through the platform secure-storage adapter,
+associated with the stable User ID; never embed it in the User record or
+AsyncStorage. The Credential record contains:
 
 - `algorithm`: versioned identifier `PBKDF2-HMAC-SHA-256`;
 - `parametersVersion`: parameter/encoding contract version;
@@ -35,26 +39,54 @@ Store a `passwordCredential` object on User with:
 - `salt`: a unique, cryptographically random salt of at least 16 bytes, encoded
   as unpadded base64url;
 - `derivedKey`: the 32-byte PBKDF2 result, encoded as unpadded base64url;
-- `updatedAt`: UTC timestamp of the credential change.
+- `updatedAt`: UTC timestamp of the credential change;
+- `userId`: stable association to the owning User.
+
+The secure-store key is deterministic and contains no secret, for example
+`taskmanagerrn:credential:v1:<userId>`. A platform adapter maps
+this logical key to the native storage API. The record and key must not be
+included in AsyncStorage, navigation parameters, logs, analytics, crash data,
+or error messages. A derived verifier remains sensitive because it enables
+offline password guessing if obtained.
 
 Registration treats the submitted password as its exact UTF-8 byte sequence
 (without Unicode normalization), generates a fresh random salt for every account,
 and derives the stored verifier from that byte sequence, salt, and recorded
 parameters.
-Login repeats derivation using the stored values and compares fixed-length bytes
-in constant time. The salt is not secret. Parameters are stored with each user
-so future changes can verify old credentials and deliberately re-derive after a
+Login obtains the Credential record from SecureStore, repeats derivation using
+the stored values, and compares fixed-length bytes using a verified
+constant-time primitive. Parameters travel with each credential so a future,
+deliberate versioned change can verify old credentials and re-derive after a
 successful login. Do not store plaintext passwords, reversible encryption, or a
 password-derived session token.
 
-No cryptographic package or Expo API is selected or claimed compatible in M2-A.
-M2-B must verify an Expo SDK 58-compatible cryptographically secure random source
-and PBKDF2 implementation, verify behavior on supported platforms, and calibrate
-an iteration count on slower supported devices. This is an implementation
-dependency decision, not permission to replace the derivation approach or
-storage provider. Passwords must never appear in logs, analytics, exception text,
-form error messages, crash metadata, or operation identifiers; errors use generic
-codes and messages only.
+Use one shared credential-service contract with Android and iOS crypto adapters.
+The fresh-install MVP profile is parameter version 1: PBKDF2-HMAC-SHA-256,
+600,000 iterations, a 32-byte verifier, and a 16-byte random salt. The value is
+based on the existing Android release-emulator measurement (median 281.7 ms,
+nearest-rank p95 390.4 ms from five samples at 600,000 iterations) and OWASP's
+published PBKDF2-HMAC-SHA-256 reference setting. The Android result is from one
+x86_64 emulator, not a physical device; iOS performance and runtime remain
+unverified. OWASP's FIPS-140-related guidance does not imply this app is FIPS
+compliant or certified.
+
+Expo SDK 58 documents `expo-crypto` async secure random generation and
+`expo-secure-store` on both platforms; Quick Crypto supplies native PBKDF2 and
+fixed-length comparison in the current adapter. These SDK/library references
+and the separate Android spike are not root-app integration proof. Verify the
+main app's Android build/runtime and iOS build/runtime, vector parity,
+SecureStore behavior, and performance before claiming platform acceptance. Use
+the same profile on both platforms; do not silently change the algorithm, vary
+the work factor by platform, or fall back to AsyncStorage.
+Passwords must never appear in logs, analytics, exception text, form errors,
+crash metadata, or operation identifiers; errors use stable safe codes/messages.
+
+The SecureStore interface is shared, but its backing stores and lifecycle differ:
+Android uses encrypted preferences backed by Android Keystore; iOS uses
+Keychain. Android secure items do not survive app uninstall, while iOS Keychain
+items can survive reinstall with the same bundle ID. Apply platform-specific
+backup/accessibility configuration and test these differences. Do not require
+biometric authentication without a separate approved UX/recovery decision.
 
 ## Registration
 
@@ -81,9 +113,9 @@ implemented.
 - Duplicate account: compare against `emailNormalized` in the user collection.
 
 Registration must not collect or accept a role. The only permitted role is
-`regularUser` for public registration. Public registration is unavailable until
+`USER` for public registration. Public registration is unavailable until
 the guarded first-administrator bootstrap is complete; after setup, every public
-registration creates only regular users.
+registration creates only `USER` records.
 
 ### Registration workflow
 
@@ -92,26 +124,33 @@ registration creates only regular users.
    password only in transient memory.
 3. It normalizes and validates email.
 4. It reads the user collection and rejects an existing normalized email.
-5. It verifies that no administrator role is being requested.
+5. It forces `role=USER`; a caller-supplied role is ignored or rejected.
 6. It creates a unique random salt and PBKDF2-HMAC-SHA-256 verifier using the
    versioned parameters described above.
 7. It creates a User record with:
    - a stable unique ID;
    - active account status;
-   - `regularUser`;
+   - `USER`;
    - creation and update timestamps.
-8. It appends the record to the user collection and initializes the new user's
-   session as one journaled operation over the user and session keys. Under the
-   user-key lock, it rechecks `emailNormalized` immediately before preparing the
-   journal so concurrent registrations cannot create duplicates.
-9. It clears password and confirmation values from screen state.
-10. It resets navigation to the regular-user application navigator.
+8. It creates a stable operation ID and writes a credential-free `prepared`
+   journal containing the exact prior/desired ordinary User/session values,
+   preconditions, and SecureStore key reference. The journal must never contain
+   a password, salt, verifier, derived key, or credential digest.
+9. It advances the journal to `credential_write_pending`, creates the Credential
+   record at its SecureStore key with the operation ID, reads it back, and
+   validates the user ID, operation ID, format, and credential fields.
+10. After secure-store verification, it advances through
+    `credential_verified` and `async_write_pending`, writes and verifies the
+    desired User/session values, then marks `async_verified` and `committed`.
+    It clears the journal before returning success. Recovery follows the
+    detailed state machine in [STORAGE_DESIGN.md](STORAGE_DESIGN.md).
+11. It clears password and confirmation values from screen state and resets
+    navigation to the `USER` application navigator.
 
-The journal commits user and session desired values together as a recoverable
-operation. Return success only after both values are verified and the journal is
-cleared. If the operation is incomplete, return `INCOMPLETE_OPERATION`; startup
-replays it before exposing either key. The screen must not claim registration
-failed or invite an immediate duplicate retry when the operation may be pending.
+AsyncStorage and SecureStore are not one atomic transaction. Recovery follows
+the state machine in [STORAGE_DESIGN.md](STORAGE_DESIGN.md). An incomplete
+operation returns `INCOMPLETE_OPERATION`; startup must reconcile it before
+retrying conflicting operations. Never invite a blind duplicate retry.
 
 ## Login
 
@@ -123,7 +162,7 @@ requires the screen to accept an email address only for implementation.
 ### Login validation
 
 - Email: required and syntactically valid after normalization.
-- Password: required and no more than 128 Unicode code points; login does not
+- Password: required and 1–128 Unicode code points; login does not
   require the registration minimum so it can verify any stored credential.
 - Account status: must be `active`.
 
@@ -135,13 +174,19 @@ whether the email exists.
 1. The Login screen validates input.
 2. The authentication service normalizes email and reads the user collection.
 3. It finds the account by `emailNormalized`.
-4. It derives a verifier from the supplied password and the stored salt.
-5. It performs a constant-time comparison of the derived credential.
+4. It obtains the Credential record from SecureStore using the validated User
+   ID, then validates the credential format and bounded parameters before
+   deriving a candidate verifier. Session `authVersion` is not a credential-key
+   selector.
+5. It performs a constant-time comparison of fixed-length verifier bytes.
 6. If verification fails or the account is disabled, it returns the same generic
    authentication error.
-7. While holding user and session key locks, it revalidates that the account is
-   still active and the credential version is unchanged, then creates or replaces
-   the session singleton.
+7. It re-reads the User by ID and checks active status, role, and unchanged
+   `authVersion` before writing the AsyncStorage session singleton. The account
+   read and session write are separately coordinated storage operations, not one
+   atomic lock-protected operation. Any future operation that changes account
+   status, role, or `authVersion` must coordinate with session creation and
+   revalidation.
 8. It updates navigation according to the user's role.
 9. It clears password state.
 
@@ -155,12 +200,12 @@ storage errors directly.
 
 - **User registration:** full name, normalized email, 8–128 code-point password,
   exact confirmation, terms acceptance, and duplicate email.
-- **Login:** normalized email and required password.
+- **Login:** normalized email and password of 1–128 Unicode code points.
 - **Email:** Unicode NFC-normalize, trim, lowercase the full address, reject
   whitespace inside it and malformed syntax, and compare the exact normalized
   value.
 - **Password:** registration requires 8–128 Unicode code points; login requires
-  1–128. Clear password values after success or failure. Stronger complexity
+  1–128 code points. Clear password values after success or failure. Stronger complexity
   rules are not assumed.
 - **Category name:** NFC-normalize and trim; require 1–60 Unicode code points;
   enforce case-insensitive uniqueness within the system set or owner's personal
@@ -187,10 +232,15 @@ has a stable `code`, safe `message`, and optional `fieldErrors` map. Codes inclu
 `VALIDATION_FAILED`, `DUPLICATE_EMAIL`, `INVALID_CREDENTIALS`, `SESSION_INVALID`,
 `BOOTSTRAP_REQUIRED`, `STORAGE_READ_FAILED`, `STORAGE_WRITE_FAILED`, `INVALID_JSON`,
 `INVALID_RECORD`, `FORBIDDEN`, `CONFLICT`, `UNSUPPORTED_VERSION`,
-`INTEGRITY_VIOLATION`, and `INCOMPLETE_OPERATION`. Disabled and unknown accounts
-share the same generic `INVALID_CREDENTIALS` response. Screens show field-level
-validation inline and concise actionable operation messages. Never display raw
-storage exceptions, credential values, malformed storage payloads, or passwords.
+`INTEGRITY_VIOLATION`, `INCOMPLETE_OPERATION`, `CREDENTIAL_STORE_UNAVAILABLE`,
+`SESSION_CREATION_FAILED`, `INVALID_CREDENTIAL_RECORD`, and
+`MANUAL_RECOVERY_REQUIRED`. Disabled and
+unknown accounts share the same generic user-facing `INVALID_CREDENTIALS`
+response. A missing/corrupt credential for a known user is an internal
+integrity failure and must not create a session or disclose account existence.
+Screens show field-level validation inline and concise actionable operation
+messages. Never display raw storage exceptions, credential values, malformed
+storage payloads, or passwords.
 
 ## Session
 
@@ -211,20 +261,29 @@ authentication secret reused outside the app.
 After storage version/reconciliation checks and bootstrap-state evaluation, on
 application launch:
 
-1. Read session state.
-2. If absent or malformed, treat the app as signed out.
-3. Read and validate the referenced user record.
-4. Require `accountStatus=active`.
-5. Obtain role only from the validated current User record; never trust a role
+1. Complete any required schema/data migration and reconcile pending cross-store
+   operations before exposing authentication or protected routes. An unknown
+   migration version or manual-recovery state blocks auth and bootstrap.
+2. Read session state from AsyncStorage.
+3. If absent or malformed, treat the app as signed out.
+4. Read and validate the referenced user record.
+5. Require `accountStatus=active`.
+6. Obtain role only from the validated current User record; never trust a role
    copied into session state.
-6. Require `authVersion` to match the current User record.
-7. If valid, initialize the role-specific application navigation.
-8. If invalid or stale, remove session state and initialize the authentication
+7. Require `authVersion` to match the current User record.
+8. If valid, initialize the role-specific application navigation.
+9. If invalid or stale, remove session state and initialize the authentication
    navigator.
 
 Storage read failure should return a recoverable session-state error. The app
 must not silently replace an unreadable valid session with a permanent signed-out
 state without informing the session service and, when appropriate, the UI.
+Session restoration validates AsyncStorage session/User state; it does not need
+to read the password credential. A SecureStore outage does not invalidate an
+otherwise valid existing session, but login, registration, bootstrap, and other
+credential-dependent operations fail explicitly as unavailable. An AsyncStorage
+outage blocks restoration and protected operations; it must not be interpreted
+as signed-out state or an empty user collection.
 
 ### Role availability
 
@@ -263,11 +322,12 @@ Logout:
 
 1. removes or clears the session key;
 2. does not delete user or task data;
-3. resets the React Navigation state to `Welcome` or an unauthenticated
+3. does not delete the user's SecureStore Credential record;
+4. resets the React Navigation state to `Welcome` or an unauthenticated
    auth-flow entry route;
-4. clears any in-memory authenticated user and role;
-5. clears transient form and credential state;
-6. reports storage cleanup failure because session cleanup must not be silently
+5. clears any in-memory authenticated user and role;
+6. clears transient form and credential state;
+7. reports storage cleanup failure because session cleanup must not be silently
    swallowed.
 
 If session cleanup fails, the app must not claim logout succeeded and must route
@@ -295,38 +355,40 @@ guarded by the cross-collection journal in `STORAGE_DESIGN.md`:
    user exists before bootstrap, or another setup is in progress.
 3. Collect full name, normalized email, password, and confirmation through a
    setup-only flow outside public registration.
-4. Prepare one `administrator`, `active` User and matching `complete` metadata.
-   Prevalidate both desired collections.
-5. Persist both desired values through one redo-journal operation. Initialize an
-   administrator session only after verification confirms both values.
+4. Prepare one `ADMINISTRATOR`, `active` User and matching `complete` metadata.
+   The User record contains no Credential fields.
+5. Coordinate the SecureStore Credential write and AsyncStorage User/bootstrap
+   values through the cross-store journal protocol. Initialize an
+   `ADMINISTRATOR` session only after both stores are verified and the operation
+   is committed.
 
-Normal registration always assigns `regularUser` in the authentication service;
+Normal registration always assigns `USER` in the authentication service;
 it ignores or rejects any caller-supplied role. Concurrent or repeated bootstrap
 attempts serialize and recheck under the same lock; after the first admin exists,
 the next attempt is rejected.
 
-If the user collection is saved but bootstrap metadata fails, retain the journal
-and return `INCOMPLETE_OPERATION`; setup stays blocked. On startup, reconciliation
-replays the intended user and metadata values, then validates that exactly one
-initial admin matches the metadata. It does not create a second user. If the
-journal is unavailable/corrupt and an administrator exists without matching
-metadata, startup enters an integrity state and permits neither another setup
-nor success. If more than one initial administrator exists, report an integrity
-violation and do not choose or delete one automatically.
+If any SecureStore or AsyncStorage stage fails, retain the cross-store journal
+and return `INCOMPLETE_OPERATION`; setup stays blocked. Startup follows the
+state-specific recovery procedure in `STORAGE_DESIGN.md`, verifies both stores,
+and never creates a second administrator or deletes a credential under
+ambiguous state. If the journal or secure state is unavailable/corrupt, enter
+`MANUAL_RECOVERY_REQUIRED`; do not permit another setup or choose/delete an
+administrator automatically. If more than one initial administrator exists,
+report an integrity violation and do not choose or delete one automatically.
 
 If the admin and bootstrap records are complete but the subsequent session write
-fails, keep bootstrap complete, report the session storage error, and let the
-administrator sign in normally. Never repeat setup to recover a session failure.
+fails, keep bootstrap complete, return the safe `SESSION_CREATION_FAILED`
+result, and route to Login. Never repeat setup to recover a session failure.
 
 This flow is only a safe application-level strategy. It is not server-enforced.
 Anyone with device-storage access or enough app-control ability may bypass a
 local bootstrap flag or modify the stored role. The implementation must also
 avoid hardcoded administrator passwords and credential seeds.
 
-The setup screen and operator's first-run procedure are M2-B implementation
-details. They must be reachable only through the guarded initial state, use no
-reusable hardcoded password/PIN, and never let public registration request the
-administrator role. A device owner can still edit local records or bypass the
+The setup screen and operator's first-run procedure are implementation details.
+They must be reachable only through the guarded initial state, use no reusable
+hardcoded password/PIN, and never let public registration request the
+`ADMINISTRATOR` role. A device owner can still edit local records or bypass the
 app; local bootstrap cannot guarantee privileged identity against that threat.
 
 ## Navigation integration
@@ -360,6 +422,6 @@ role state. UI route visibility is not an authorization control; repositories
 and services enforce user ownership and role boundaries.
 
 The current login and registration alerts are UI placeholders. Later authentication
-implementation will follow the approved local AsyncStorage architecture described
-in [STORAGE_DESIGN.md](STORAGE_DESIGN.md); the alerts do not define persistence
-behavior.
+implementation will follow the approved AsyncStorage/SecureStore architecture
+described in [STORAGE_DESIGN.md](STORAGE_DESIGN.md); the alerts do not define
+persistence behavior.

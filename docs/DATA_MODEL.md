@@ -1,7 +1,9 @@
 # M2-A Data Model
 
-This document defines the proposed domain model for M2-A. It is a design only:
-these entities and workflows are not implemented.
+This document defines the approved domain model for M2-A. User, Category,
+Project, Task, and Reminder persistence validation/repositories are implemented.
+The authentication foundation is partially implemented; task-domain workflows
+and legacy-data migration remain incomplete.
 
 Related architecture, persistence, and authentication contracts are in
 [ARCHITECTURE.md](ARCHITECTURE.md), [STORAGE_DESIGN.md](STORAGE_DESIGN.md), and
@@ -34,23 +36,39 @@ Fields:
 | `id` | string | Required; immutable; unique within the User collection. |
 | `fullName` | string | Required; NFC-normalized, trimmed, 1–120 Unicode code points. |
 | `emailNormalized` | string | Required; unique; canonical value used for lookup and duplicate detection; 3–254 Unicode code points. |
-| `passwordCredential` | object | Required; PBKDF2-HMAC-SHA-256 verifier metadata and derived value; never plaintext. |
-| `role` | enum | `administrator` or `regularUser`. Public registration creates only `regularUser`. |
+| `role` | enum | Exactly `USER` or `ADMINISTRATOR`. Public registration creates only `USER`. |
 | `accountStatus` | enum | `active` or `disabled`. Disabled accounts cannot create sessions. |
-| `authVersion` | integer | Required; starts at 1; incremented when credentials, account status, or role changes to invalidate sessions. |
+| `authVersion` | integer | Required; starts at 1; incremented when credential, account status, or role changes to invalidate sessions. It does not identify or select a SecureStore credential. |
 | `createdAt` | string | Required; immutable after creation. |
 | `updatedAt` | string | Required; updated for user-record mutations. |
 
-`passwordCredential` contains:
+User records contain only identity/profile and account metadata. They must not
+contain a password, salt, verifier, derived key, or credential parameters.
+Ordinary User records, sessions, and application data are persisted through
+AsyncStorage. Credentials are persisted separately through SecureStore.
+
+## Credential record
+
+A Credential record is associated with one stable User ID.
+Its logical SecureStore key is
+`taskmanagerrn:credential:v1:<userId>`; the user ID is a reference, not a
+secret. Platform adapters map this logical key to native storage and never
+provide an AsyncStorage fallback. `authVersion` remains on User/session for
+invalidation; it is not the secure key version because status/role changes also
+advance it. Credential replacement is outside the initial supported operations.
+
+Fields:
 
 | Field | Type | Rules |
 |---|---|---|
+| `userId` | string | Required stable reference to the User; must match the key and account being authenticated. |
 | `algorithm` | string | Versioned identifier, initially `PBKDF2-HMAC-SHA-256`. |
-| `parametersVersion` | integer | Version of the parameters/encoding contract. |
-| `parameters` | object | Iteration count and output length. |
-| `salt` | string | At least 16 cryptographically random bytes, unique per user and encoded as unpadded base64url. |
-| `derivedKey` | string | 32-byte derived verifier encoded as unpadded base64url. |
-| `updatedAt` | string | Updated when the password changes. |
+| `parametersVersion` | integer | Supported version of the parameters and encoding contract. |
+| `parameters` | object | Approved iteration count and exactly 32-byte output length; reject unsupported or out-of-policy bounds before derivation. |
+| `salt` | string | At least 16 cryptographically random bytes, unique per credential, encoded as unpadded base64url. |
+| `derivedKey` | string | 32-byte PBKDF2 verifier encoded as unpadded base64url. It remains sensitive because it enables offline guessing if obtained. |
+| `updatedAt` | string | Canonical UTC timestamp of credential creation/replacement. |
+| `operationId` | string | Non-secret SecureStore envelope metadata matching the journal correlation ID; only this correlation value is duplicated, never credential material. |
 
 Email normalization is Unicode NFC, trim surrounding whitespace, and lowercase
 the entire address. Whitespace inside an address and display-name formatting are
@@ -60,14 +78,15 @@ exactly, so addresses differing only by case map to the same account.
 Password plaintext exists only in transient input/service memory. It must never be
 persisted, logged, included in errors, analytics, crash reports, or session data.
 The submitted string is derived from its exact UTF-8 bytes without Unicode
-normalization. Verification derives a candidate using the stored algorithm, salt, and parameters,
-then compares fixed-length verifier bytes in constant time. The algorithm and
-parameters are stored per credential so a later deliberate migration can verify
-older records and re-derive on successful login. Expo-compatible cryptographic
-random and PBKDF2 implementation/library compatibility must be verified in M2-B;
-no package or API compatibility is asserted here. Iteration count must be selected
-and calibrated for supported devices before implementation, then recorded in
-  `parameters` and `parametersVersion`.
+normalization. Verification derives a candidate using the stored algorithm,
+salt, and parameters, then compares fixed-length verifier bytes in constant
+time. The algorithm and parameters are stored per credential so a later
+deliberate migration can verify older records and re-derive on successful
+login. The fresh-install MVP profile is recorded in D19: 600,000
+PBKDF2-HMAC-SHA-256 iterations, a 32-byte verifier, and a fresh 16-byte salt.
+The selected native APIs and SecureStore still require Android and iOS
+build/runtime verification; do not change the work factor without an explicitly
+reviewed version/migration decision.
 
 ## Category
 
@@ -289,12 +308,12 @@ rules:
 - If a cross-record operation fails, it must return a structured error and not
   report success.
 
-## M2-A unresolved business assumptions
+## M2-A open implementation and validation items
 
-- Expo-compatible cryptographic random/PBKDF2 library and verified API, plus
-  calibrated iteration count (M2-B dependency decision).
-- Expo-compatible secure unique-ID generation mechanism (M2-B dependency
-  decision; IDs must remain collision-checked in their collection).
-- First-administrator bootstrap interface and operator procedure; invariant and
-  crash-recovery behavior are specified in `AUTHENTICATION_DESIGN.md`.
+- Android and iOS native integration, API behavior, and representative-device
+  performance verification for the selected crypto and SecureStore adapters;
+  the MVP profile is recorded in D19.
+- An explicit operator procedure for manual recovery of inconsistent bootstrap
+  state; the setup interface and automated recovery invariants are implemented
+  or specified in `AUTHENTICATION_DESIGN.md`.
 - The authoritative set of predefined system-category IDs/names and seed revision.

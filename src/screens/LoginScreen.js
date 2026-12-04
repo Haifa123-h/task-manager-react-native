@@ -14,56 +14,40 @@ import AuthHeader from '../components/AuthHeader';
 import FormInput from '../components/FormInput';
 import PasswordInput from '../components/PasswordInput';
 import PrimaryButton from '../components/PrimaryButton';
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+import { useAuth } from '../context/AuthProvider';
 
 export default function LoginScreen({ navigation }) {
-  const [identifier, setIdentifier] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [errors, setErrors] = useState({});
+  const { clearError, error, isSubmitting, login } = useAuth();
   const passwordInputRef = useRef(null);
 
-  const handleIdentifierChange = (value) => {
-    setIdentifier(value);
-    setErrors((current) => ({ ...current, identifier: undefined }));
+  const handleEmailChange = (value) => {
+    setEmail(value);
+    clearError();
+    setErrors((current) => ({ ...current, email: undefined }));
   };
 
   const handlePasswordChange = (value) => {
     setPassword(value);
+    clearError();
     setErrors((current) => ({ ...current, password: undefined }));
   };
 
-  const handleSignIn = () => {
-    const nextErrors = {};
-    const trimmedIdentifier = identifier.trim();
-
-    if (!trimmedIdentifier) {
-      nextErrors.identifier = 'Enter your email or username.';
-    } else if (trimmedIdentifier.includes('@') && !EMAIL_PATTERN.test(trimmedIdentifier)) {
-      nextErrors.identifier = 'Enter a valid email address or username.';
+  const handleSignIn = async () => {
+    setErrors({});
+    const result = await login({ email, password });
+    setPassword('');
+    if (!result.ok && result.error.fieldErrors) {
+      setErrors(result.error.fieldErrors);
     }
-
-    if (!password) {
-      nextErrors.password = 'Enter your password.';
-    } else if (password.length < 8) {
-      nextErrors.password = 'Password must be at least 8 characters.';
-    }
-
-    setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) {
-      return;
-    }
-
-    Alert.alert(
-      'Sign in unavailable',
-      'Authentication will be connected to SQLite later.',
-    );
   };
 
   const handleForgotPassword = () => {
     Alert.alert(
       'Password recovery',
-      'Password recovery will be available when authentication is implemented.',
+      'Password recovery is not available in this release.',
     );
   };
 
@@ -87,23 +71,28 @@ export default function LoginScreen({ navigation }) {
           <View style={styles.form}>
             <FormInput
               autoCapitalize="none"
-              error={errors.identifier}
+              error={errors.email}
               keyboardType="email-address"
-              label="Email or Username"
-              onChangeText={handleIdentifierChange}
+              label="Email"
+              onChangeText={handleEmailChange}
               onSubmitEditing={() => passwordInputRef.current?.focus()}
-              placeholder="Enter your email or username"
+              placeholder="Enter your email address"
               returnKeyType="next"
-              value={identifier}
+              value={email}
             />
             <PasswordInput
               error={errors.password}
               ref={passwordInputRef}
               onChangeText={handlePasswordChange}
-              onSubmitEditing={handleSignIn}
+              onSubmitEditing={() => handleSignIn()}
               returnKeyType="go"
               value={password}
             />
+            {error ? (
+              <Text accessibilityLiveRegion="polite" style={styles.error}>
+                {error}
+              </Text>
+            ) : null}
             <Pressable
               accessibilityLabel="Forgot password"
               accessibilityRole="button"
@@ -113,7 +102,11 @@ export default function LoginScreen({ navigation }) {
             >
               <Text style={styles.link}>Forgot Password?</Text>
             </Pressable>
-            <PrimaryButton title="Sign In" onPress={handleSignIn} />
+            <PrimaryButton
+              disabled={isSubmitting}
+              title={isSubmitting ? 'Signing In…' : 'Sign In'}
+              onPress={handleSignIn}
+            />
           </View>
 
           <View style={styles.accountPrompt}>
@@ -127,6 +120,15 @@ export default function LoginScreen({ navigation }) {
               <Text style={styles.link}>Sign Up</Text>
             </Pressable>
           </View>
+          <Pressable
+            accessibilityLabel="Return to Welcome"
+            accessibilityRole="button"
+            hitSlop={8}
+            onPress={() => navigation.popTo('Welcome')}
+            style={styles.welcomeLink}
+          >
+            <Text style={styles.link}>Back to Welcome</Text>
+          </Pressable>
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -162,6 +164,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginTop: 20,
   },
+  welcomeLink: {
+    alignSelf: 'center',
+    marginTop: 14,
+    paddingVertical: 4,
+  },
   promptText: {
     color: '#52657A',
     fontSize: 14,
@@ -170,5 +177,10 @@ const styles = StyleSheet.create({
     color: '#2876C7',
     fontSize: 14,
     fontWeight: '700',
+  },
+  error: {
+    color: '#B42318',
+    fontSize: 13,
+    marginBottom: 10,
   },
 });

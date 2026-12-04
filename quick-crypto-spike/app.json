@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "Quick Crypto Native Spike",
+    "slug": "taskmanagerrn-quick-crypto-spike",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "android": {
+      "package": "com.haifa_kechcihe.taskmanagerrnquickcryptospike"
+    },
+    "ios": {
+      "bundleIdentifier": "com.haifa_kechcihe.taskmanagerrnquickcryptospike"
+    }
+  }
+}

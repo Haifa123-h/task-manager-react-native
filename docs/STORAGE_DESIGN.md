@@ -1,7 +1,8 @@
-# M2-A AsyncStorage Persistence Design
+# M2-A AsyncStorage and Secure Credential Storage Design
 
-This document specifies the proposed persistence architecture. It does not add
-AsyncStorage dependencies or implementation code.
+This document records the approved persistence architecture for Android and
+iOS. It does not itself add dependencies or implementation code; current source
+status and remaining migration/platform gates are listed below.
 
 The records and lifecycle rules are defined in [DATA_MODEL.md](DATA_MODEL.md);
 authentication and session operations are in
@@ -10,12 +11,18 @@ implementation status are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Status
 
-AsyncStorage is the established persistence solution. No SQL, remote database,
-cloud synchronization, or alternative storage provider is proposed.
+AsyncStorage remains the established provider for ordinary application records.
+Password Credential records are the explicit exception: store them through a
+dedicated platform adapter backed by Expo SecureStore. No SQL, remote database,
+cloud synchronization, or alternative provider for ordinary records is proposed.
+The source now implements the storage foundation, ordinary repositories,
+SecureStore credential adapter, and initial cross-store journal recovery.
+Migration of legacy embedded credentials/roles and native Android/iOS recovery
+verification remain outstanding.
 
 ## Collection strategy
 
-Store five domain collections and four supporting singleton keys:
+Store five ordinary domain collections and four supporting singleton keys:
 
 | Key | Value |
 |---|---|
@@ -27,13 +34,60 @@ Store five domain collections and four supporting singleton keys:
 | `taskmanagerrn:reminders:v1` | JSON array of Reminder records |
 | `taskmanagerrn:session:v1` | JSON singleton Session record or null |
 | `taskmanagerrn:bootstrap:v1` | JSON singleton state (`required`/`complete`), initial administrator ID, and completion time |
-| `taskmanagerrn:operation:v1` | JSON singleton redo journal for one cross-collection operation, or absent when idle |
+| `taskmanagerrn:operation:v1` | JSON singleton journal for one AsyncStorage or cross-store operation, or absent when idle |
 
 Separate collections isolate reads and writes and preserve the course-style array
-CRUD approach. The session and bootstrap values are singleton state, not domain
-collections. Keys include a logical format version to allow future migration.
-AsyncStorage is the approved provider. Its Expo-compatible package/version and
-API use are implementation checks for M2-B, not an open database-provider choice.
+CRUD approach. User records contain identity/profile, role, account status, and
+`authVersion`; they do not contain password credentials. The session and
+bootstrap values are singleton state, not domain collections. Keys include a
+logical format version to allow future migration. AsyncStorage is the approved
+ordinary-data provider. Its Expo-compatible package/version and API use are
+implementation checks, not an open provider choice.
+
+## Secure credential storage
+
+The shared initial `CredentialStore` contract is `get(userId)` and
+`create(userId, credential)`, where create is allowed only when the deterministic
+key is absent and the operation coordinator holds the matching exclusive lock.
+There is no credential update or delete operation in the initial product
+contract. Its logical key is
+`taskmanagerrn:credential:v1:<userId>`; the stable user ID is an identifier, not
+a password or credential secret. Android and iOS adapters use the SDK-compatible
+Expo SecureStore API and translate native errors to stable service errors. A
+missing credential is distinct from a SecureStore read failure. Malformed
+records are integrity errors; never treat them as absent, fall back to
+AsyncStorage, or delete them automatically.
+
+The SecureStore value contains the Credential record defined in
+[DATA_MODEL.md](DATA_MODEL.md), including the exact PBKDF2 metadata, salt, and
+derived verifier. Password text is never persisted. Operation IDs may be stored
+in the secure value's envelope for journal reconciliation; the AsyncStorage
+journal stores only the secure key reference and expected non-secret identity
+metadata, never a password, salt, verifier, derived key, or credential digest.
+All reads/writes go through the shared adapter and cross-store coordinator.
+
+SDK 58 documents different native backing behavior: Android encrypted
+SharedPreferences backed by Android Keystore; iOS Keychain generic-password
+items. Android SecureStore data is not retained after uninstall and its
+undecryptable items must be excluded from Auto Backup. iOS Keychain entries may
+survive reinstall with the same bundle ID. Values must remain small (the SDK
+documentation notes historical iOS rejection around 2048 bytes); adapter code
+must handle native errors. Biometric-gated access and keychain accessibility
+policy require explicit product/security approval. SecureStore availability on
+Expo Go does not remove the need for root-app testing; the selected native crypto
+backend separately requires its own development build/configuration.
+
+The ordinary User collection is the source of known user IDs. Ordinary startup
+validates User records and sessions without reading every SecureStore entry;
+session restoration does not require the password credential. Login fetches and
+validates the specific credential for its known User ID. A User with no
+credential is an integrity condition: preserve its profile and owned data,
+block login, and require explicit recovery. A pending journal identifies an
+in-flight secure entry by user ID and operation ID. Expo SecureStore does not
+provide a general key-enumeration API, so an unjournaled secure entry with no
+User cannot be reliably discovered or automatically deleted, including after
+iOS reinstall. Do not claim orphan cleanup; before production, decide whether
+to add a bounded secure index or require an explicit operator-confirmed reset.
 
 ## Collection format
 
@@ -209,13 +263,14 @@ an error; they must not silently return an empty collection after a read failure
 - `create(record)`
 - `update(recordId, changes)`
 
-Authentication may receive the credential object through a narrowly scoped
-internal lookup used only by the authentication service. Ordinary user DTOs,
-profile reads, and administrator monitoring results exclude credential fields
-and session data. The administrator monitoring list may contain only user ID,
-full name, normalized email, account status, and account creation time, plus
-explicit aggregate statistics. It never includes password credentials, personal
-categories/projects, or task details. Administrator access is read-only.
+User lookup returns identity/profile and account metadata only; it never reads or
+returns a Credential record. Authentication first resolves a User by normalized
+email, then obtains the Credential from `CredentialStore` using the stable User
+ID. The User repository cannot fall back to embedded credential fields.
+Administrator monitoring results contain only user ID, full name, normalized
+email, account status, and account creation time, plus explicit aggregate
+statistics. They never include password credentials, personal categories/
+projects, or task details. `ADMINISTRATOR` access is read-only.
 
 The monitor-only administrator has no account disable operation in the initial
 scope. If a separately approved system operation changes status to `disabled`,
@@ -286,16 +341,17 @@ outcomes. Repositories do not schedule notifications.
 These are supporting key-value stores rather than domain-entity repositories.
 Session storage reads/writes the single session record through the same keyed
 queue and journal-aware error contract. Bootstrap metadata is changed only by the
-guarded bootstrap coordinator as part of the journaled user+metadata operation;
-normal registration cannot write it.
+guarded bootstrap coordinator as part of the cross-store user+credential+
+metadata operation; normal registration cannot write it.
 
 ## Cross-collection consistency and recovery
 
 AsyncStorage has no multi-key transaction or relational constraints. For every
-operation spanning keys (for example registration plus session initialization,
-task create/update with category/project references, reminder create with task
-ownership validation, project deletion, task trash/restore, permanent task
-deletion, category lifecycle coordination, or bootstrap account+metadata), use a
+ordinary AsyncStorage-only operation spanning keys (for example task
+create/update with category/project references,
+reminder create with task ownership validation, project deletion, task
+trash/restore, permanent task
+deletion, or category lifecycle coordination), use a
 single redo journal and an explicit consistency protocol:
 
 1. Acquire the lifecycle gate exclusively, then acquire `operation:v1` and the
@@ -324,12 +380,17 @@ single redo journal and an explicit consistency protocol:
 
 At startup, acquire the lifecycle gate exclusively before any repository access.
 Acquire only the `operation:v1` key queue, inspect the journal, then release that
-key queue. If an intent is present, its payload identifies the affected keys.
+key queue. Dispatch by journal format and operation kind: legacy/current
+AsyncStorage-only intents use the redo procedure in this section; cross-store
+authentication and migration intents use the explicitly versioned protocol in
+the following section and must inspect SecureStore before any replay. Never pass
+a cross-store or migration record to the AsyncStorage-only redo handler. If an
+AsyncStorage-only intent is present, its payload identifies the affected keys.
 With the exclusive gate still held, acquire `operation:v1` and those affected
 keys together in ordinal lexical order, then reread and verify the same operation
 ID. If no intent is present, acquire `operation:v1` and all collections/singletons
 needed for startup integrity validation together in ordinal lexical order, reread
-the journal to confirm it is still empty, and validate the records. If a prepared
+the journal to confirm it is still empty, and validate the records. If an AsyncStorage-only prepared
 intent exists, validate its schema and redo payload, then idempotently write all
 desired collection values, read them back, validate them, mark/clear the intent,
 and only then make those collections available. If the journal says `committed`,
@@ -345,20 +406,148 @@ integrity error for an explicit recovery path.
 The calling service reports `INCOMPLETE_OPERATION` (not success and not a false
 rollback claim), including whether startup reconciliation is pending. Screens
 show a concise retry/recovery message; raw storage contents and exceptions remain
-internal. This protocol is best-effort crash recovery, not atomicity, isolation
+internal. This AsyncStorage-only protocol is best-effort crash recovery, not atomicity, isolation
 across processes, or a rollback guarantee. The journal's payload size and
 retention/backup policy must be checked against expected collection sizes in
 M2-B.
 
-Registration coordinates user and session writes through the journal. Category
+Registration and administrator bootstrap also create a SecureStore credential;
+they require the cross-store protocol below and must not use this AsyncStorage-
+only helper as if it covered SecureStore. Category
 lifecycle changes coordinate with task references under the cross-key
 lock; soft deletion preserves existing references and permanent deletion requires
 zero references. Project deletion updates task references. Task completion,
 trash, restoration, and permanent deletion require reminder consistency.
-Bootstrap updates the user and bootstrap collections through the same journal.
+Bootstrap updates the User, SecureStore Credential, and bootstrap metadata
+through the cross-store protocol below. Its subsequent session write is a
+separate AsyncStorage session operation; if that write fails, bootstrap remains
+complete and the administrator signs in normally.
 User deletion and a user-facing disable operation are outside the initial scope.
 If an approved system operation disables a user, it increments `authVersion`,
 invalidates sessions, and retains personal data.
+
+### Journaled AsyncStorage and SecureStore coordination
+
+The approved credential-storage boundary spans two stores, neither of which
+offers a transaction with the other. The AsyncStorage journal is the durable
+coordinator, not a claim of atomicity. The current `operation:v1` implementation
+distinguishes ordinary `prepared`/`committed` AsyncStorage redo records from
+versioned `credential-v1` cross-store records. Credential recovery inspects
+SecureStore and follows its own state machine; it is not replayed through the
+AsyncStorage-only handler. Existing AsyncStorage-only records remain
+recoverable through their original path.
+
+Initially supported cross-store writes are `registerUser` and
+`bootstrapAdministrator`, both using the SecureStore `create` action for a
+previously absent credential key. Credential replacement and account deletion
+are not supported in the initial scope. If later approved, they require a
+separately reviewed versioned-write/delete protocol; in particular, replacement
+must preserve the old credential until the new credential and User metadata
+are committed, and no cleanup may delete an entry whose ownership/state is
+ambiguous.
+
+The cross-store intent contains no credential secrets. It may contain ordinary
+User/session/bootstrap data (including profile fields) in its prior/desired
+AsyncStorage snapshots, so it remains local application data subject to the
+same access, backup, and retention protections:
+
+- schema/format version, stable `operationId`, operation kind, state, and UTC
+  creation time;
+- sorted affected AsyncStorage keys and exact prior and desired serialized
+  values for those keys (these values contain no Credential record);
+- secure action `create`, User ID, deterministic SecureStore key reference,
+  and operation ID to expect in the SecureStore envelope;
+- operation-specific preconditions, such as the target User ID and normalized
+  email being absent, or bootstrap being required.
+
+It must never contain a plaintext password, salt, verifier/derived key,
+credential digest, or any secret copied from SecureStore. The secure value
+contains the Credential record and its matching `operationId` envelope. The
+deterministic key is `taskmanagerrn:credential:v1:<userId>`. Prior/desired
+AsyncStorage snapshots make recovery compare-and-replay; unknown external state
+is not overwritten.
+
+Use the existing lifecycle gate as an exclusive gate for the full operation
+and recovery. Acquire it before any key lock. The extended coordinator must
+serialize every authentication operation through the same gate and acquire
+AsyncStorage keys plus a namespaced secure-key lock in deterministic lexical
+order. No screen, repository, or other service may bypass the coordinator to
+access SecureStore. These locks cover this JavaScript runtime only.
+
+#### Registration/bootstrap write sequence
+
+1. Reconcile any existing journal first. Under the exclusive lifecycle gate,
+   read and validate all prior AsyncStorage values and confirm the target User
+   and normalized email (or bootstrap state) satisfy the preconditions. Generate
+   the password Credential in memory; do not persist or log it yet.
+2. Write and read-back-verify a `prepared` journal with the operation ID,
+   preconditions, prior/desired ordinary values, and secure key reference.
+   No SecureStore or ordinary User/session/bootstrap value is changed before
+   this intent is durable.
+3. Persist `credential_write_pending` before requesting `CredentialStore.create`.
+   create the Credential record with the same operation ID, then read it back
+   and validate the user association, format, parameter bounds, and operation
+   ID. Compare it in memory to the intended record; never put the record in the
+   journal.
+4. Persist `credential_verified`. Then persist `async_write_pending`, write
+   each desired AsyncStorage value in deterministic key order, and read back
+   and validate every value. User records contain no credential fields.
+5. Persist `async_verified` after all ordinary values match. Read and verify
+   the secure entry and all desired AsyncStorage values again.
+6. Persist `committed`, verify that marker, then remove the journal. Return
+   success only after journal removal is confirmed. A failed/ambiguous journal
+   cleanup remains `INCOMPLETE_OPERATION` until startup reconciliation proves
+   the committed state and clears it.
+
+Every phase-marker write must be confirmed by reading back the same operation
+ID and state before issuing the next store side effect. If a marker write/read is
+ambiguous, stop and leave reconciliation to startup; never assume a failed
+promise means the marker was not persisted.
+
+The journal state machine is:
+
+| State | Meaning and recovery action |
+|---|---|
+| `prepared` | Intent is durable; no SecureStore request has been issued. Confirm all AsyncStorage keys still equal their prior values and the target secure key is absent. If confirmed, record `failed_compensated` and clear; otherwise enter `manual_recovery`. |
+| `credential_write_pending` | SecureStore write may or may not have completed. Read the referenced key. A valid record with matching user ID and operation ID advances to `credential_verified`. A definitively absent record plus unchanged AsyncStorage prestate may be compensated. Read failure, malformed/different content, or an uncertain absence requires `manual_recovery`; never delete/overwrite it. |
+| `credential_verified` | SecureStore contains the verified record from this operation. Continue to `async_write_pending`; do not recreate or overwrite it. |
+| `async_write_pending` | SecureStore must still match. For each AsyncStorage key, actual data must equal either its recorded prior value or desired value. Replay desired values idempotently and verify. Any third value or missing/malformed secure record requires `manual_recovery`; do not overwrite unknown data. |
+| `async_verified` | All desired AsyncStorage values and the matching secure entry were read back and validated. Recheck both stores, then mark `committed`. |
+| `committed` | Both stores were verified before commit. Verify again and clear the journal. If data is only partly desired but matches recorded prior/desired states and the secure entry matches this operation, finish replay; otherwise require manual recovery. |
+| `failed_compensated` | No valid secure write occurred and AsyncStorage remains at its prior state. Verify these facts before clearing; this state never authorizes deleting a credential or User. |
+| `manual_recovery` | State cannot be safely determined. Retain the journal, block session restoration, authentication/bootstrap, and writes touching affected keys; report `MANUAL_RECOVERY_REQUIRED` and require an explicit recovery procedure. Never guess, roll back, or delete valid-looking credentials/users. |
+
+Recovery runs before session restoration, bootstrap decisions, registration,
+login, or access to affected User/session/bootstrap keys:
+
+- `prepared`: because the protocol forbids writes before advancing the state,
+  only verify the unchanged prestate and absent secure key, then compensate.
+- `credential_write_pending`: inspect the secure key as above. If it contains a
+  valid record for this operation, continue; if it is definitively absent and
+  all prior values remain unchanged, compensate. Any read/write ambiguity blocks
+  automatic action and enters `manual_recovery`.
+- `credential_verified` or `async_write_pending`: require the matching secure
+  record, then compare every ordinary key with its prior/desired snapshot.
+  Complete the desired writes only when every key is in one of those two known
+  states; otherwise preserve data and require manual recovery.
+- `async_verified` or `committed`: verify both stores, finalize/clear the
+  journal. A lost journal-clear acknowledgment is resolved by rereading the
+  journal and values; do not rerun creation as a new operation.
+- `failed_compensated`: clear only after re-verifying the prior AsyncStorage
+  state and absence of the operation's secure record.
+
+The current write failure may be ambiguous. A SecureStore read error is not
+equivalent to a missing value. If the adapter cannot prove absence, recovery
+must stop; do not delete a credential, clear the intent, or create a second
+account. A User record that exists without its SecureStore Credential is
+preserved with its tasks, excluded from successful login, and reported as an
+integrity condition through a safe user-facing response. An orphaned credential
+created by an in-flight operation is found by its retained journal. A secure
+entry without a User and without a journal cannot be enumerated through the
+documented SecureStore API; retain it and do not claim automatic orphan
+detection/cleanup. An index or operator-confirmed reset policy remains an open
+technical/product decision, especially because iOS Keychain entries may survive
+reinstallation.
 
 ## Validation and data integrity
 
@@ -366,6 +555,8 @@ Repositories validate:
 
 - collection is an array;
 - every required field exists and has the expected type;
+- User roles are exactly `USER` or `ADMINISTRATOR`; User records contain no
+  password/credential fields;
 - enum values are supported;
 - timestamps are valid ISO-8601 values;
 - IDs are strings and unique within a collection;
@@ -405,16 +596,85 @@ errors. Sensitive persistence details must not be displayed raw.
 
 ## Migration and versioning
 
-The metadata key records `schemaVersion=1` for M2-A. Future migrations must:
+The metadata key records `schemaVersion=1` for the currently implemented
+AsyncStorage foundation. The approved cross-platform target requires a new
+schema/migration version; do not treat the current schema as already migrated.
+Future migrations must:
 
 - be explicitly registered;
-- read and backup or retain the source state;
+- read and validate the source state without copying sensitive credential
+  material into backup files, logs, or journal payloads;
 - validate source collections;
 - write an updated schema only after validation;
 - update metadata only after collection migration succeeds;
-- use the redo journal when a migration changes multiple collections and metadata;
+- use a migration-aware journal when a migration changes multiple collections
+  and metadata; do not put a legacy User collection snapshot containing embedded
+  `passwordCredential` values in a generic redo payload;
 - refuse unknown or backwards-incompatible versions.
 
-The design does not promise automatic recovery from corrupted JSON or partial
-cross-collection writes. It requires a startup integrity check and visible error
-handling.
+### Legacy authentication-data compatibility migration
+
+Legacy installations may contain `passwordCredential` inside an AsyncStorage
+User and lowercase `regularUser`/`administrator` roles. The current schema has
+no embedded credential and accepts exactly `USER`/`ADMINISTRATOR`. No existing
+device data is inspected or migrated by this implementation. Authentication
+must remain gated until a supported migration succeeds; do not silently
+reinterpret an old record as an empty collection or create a new admin.
+
+The migration is forward-only and user-by-user. Before implementation, define a
+new schema/migration version and a migration journal variant whose payload
+contains only migration ID, source/target versions, current User ID, stage,
+operation ID, secure key reference, and non-secret status. Do not copy complete
+legacy User snapshots, embedded Credential records, salts, verifiers, or hashes
+into the journal or a backup. Migration code reads legacy values from their
+existing AsyncStorage source, validates and temporarily holds one credential in
+memory, and performs no diagnostic logging of it.
+
+For each User, under the exclusive lifecycle gate:
+
+1. Validate the full legacy User and credential format, including algorithm,
+   iteration/output bounds, lengths, and base64url. Map only known legacy roles:
+   `regularUser` to `USER`; map `administrator` to `ADMINISTRATOR` only when
+   the old bootstrap state and single-admin invariant prove it is the authorized
+   initial administrator. An unproven administrator, unknown role, or invalid
+   credential is preserved and blocks authentication for explicit manual
+   resolution; never grant elevated access by guess.
+2. Record `credential_write_pending` with the non-secret User/operation
+   references, then create the credential at its deterministic SecureStore key,
+   adding stable `userId` and migration `operationId` metadata. Read it back and
+   validate it against the in-memory source record. Do not change the User yet.
+3. Record `credential_verified`, then update that User to the canonical role,
+   remove `passwordCredential`, and increment `authVersion` to invalidate
+   pre-migration sessions. Keep all other profile and ownership fields intact.
+   Read back the entire users collection and confirm the target is sanitized.
+4. Record per-user completion only after both stores verify. Continue the next
+   User; on restart, reread current source records and the referenced secure
+   entry, then continue idempotently. Never use an AsyncStorage redo payload
+   containing the old full users collection.
+5. After every User is migrated and verified, clear the session singleton,
+   validate that no User contains credential material and all roles are
+   canonical, then update migration/schema metadata last. Public registration,
+   login, bootstrap, and protected routes remain blocked until this final
+   completion marker is verified.
+
+There is an unavoidable temporary interval between SecureStore read-back
+verification and removal of the old embedded value from AsyncStorage. On
+failure, both copies can remain; resume the same migration by operation ID and
+finish sanitizing the AsyncStorage record. Do not delete the SecureStore copy or
+discard the source record as compensation when state is ambiguous. If secure
+write/read status is unknown, the credential is malformed, the AsyncStorage
+record matches neither its legacy nor target shape, or the stored operation ID
+does not match, retain all evidence and enter `MANUAL_RECOVERY_REQUIRED`.
+Because AsyncStorage snapshots may include legacy credential fields, migration
+recovery must inspect/reconcile the source directly and must not invoke the
+generic `prepared`/`committed` collection-redo replay for that migration.
+
+This migration cannot authenticate a plaintext password to re-derive a
+credential; it can only validate and securely move a supported existing
+PBKDF2 verifier. If legacy records use incompatible parameters, no matching
+administrator/bootstrap provenance exists, or there are multiple candidate
+administrators, stop for an explicit recovery/product decision. The policy for
+secure orphan indexing/reset, user-facing recovery, and backup handling remains
+to be decided before implementation. The design does not promise automatic
+recovery from corrupted JSON or arbitrary partial writes; it requires startup
+integrity checks and visible errors.
