@@ -417,3 +417,43 @@ test('refuses to proceed when secure credential storage is unavailable', async (
   assert.equal(result.error.code, 'CREDENTIAL_STORE_UNAVAILABLE');
   assert.equal(services.asyncStorage.values.has(STORAGE_KEYS.journal), false);
 });
+
+test('role-based registration, logout, login, and administrator routing', async () => {
+  const services = createServices();
+  await initialize(services);
+  await services.bootstrapService.createAdministrator(administratorInput);
+  await services.sessionService.logout();
+
+  const regResult = await services.authenticationService.register({
+    fullName: 'Standard User',
+    email: 'user@example.test',
+    password: 'Password123',
+    confirmation: 'Password123',
+    termsAccepted: true,
+  });
+  assert.equal(regResult.ok, true);
+  assert.equal(regResult.data.user.role, 'USER');
+  assert.equal(regResult.data.state, 'authenticated');
+
+  const logoutResult = await services.sessionService.logout();
+  assert.equal(logoutResult.ok, true);
+  assert.equal(services.asyncStorage.values.has(STORAGE_KEYS.session), false);
+  const userCheck = await services.userRepository.findByEmail('user@example.test');
+  assert.equal(userCheck.ok, true);
+
+  const loginResult = await services.authenticationService.login({
+    email: 'user@example.test',
+    password: 'Password123',
+  });
+  assert.equal(loginResult.ok, true);
+  assert.equal(loginResult.data.user.role, 'USER');
+  assert.equal(loginResult.data.state, 'authenticated');
+
+  await services.sessionService.logout();
+  const adminLogin = await services.authenticationService.login({
+    email: administratorInput.email,
+    password: administratorInput.password,
+  });
+  assert.equal(adminLogin.ok, true);
+  assert.equal(adminLogin.data.user.role, 'ADMINISTRATOR');
+});

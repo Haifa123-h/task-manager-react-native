@@ -7,6 +7,7 @@ const {
   validateLoginFields,
 } = require('./authValidation');
 const { CredentialCryptoError } = require('./credentialCrypto');
+const { createActivityService } = require('./activityService');
 
 function createAuthenticationService({
   storage,
@@ -134,11 +135,28 @@ function createAuthenticationService({
       },
     });
     if (!result.ok) {
+      console.log('[PersistenceDiagnostic] User registration persistence failed:', result.error);
       if (result.error.code === 'CONFLICT') {
         return authFailure('ACCOUNT_EXISTS');
       }
       return fromStorage(result);
     }
+
+    const allUsersResult = await userRepository.getAll();
+    const userCount = allUsersResult.ok ? allUsersResult.data.length : 'unknown';
+    console.log('[PersistenceDiagnostic] User registration persistence successful. Operation result ok: true. User repository record count after registration:', userCount);
+
+    try {
+      const activityService = createActivityService({ storage });
+      await activityService.record(
+        'USER_REGISTRATION',
+        `New user account registered: ${user.emailNormalized}`,
+        user.id,
+        user.fullName,
+        user.id,
+      );
+    } catch (_e) {}
+
     return authSuccess({ state: 'authenticated', user });
   }
 
@@ -154,6 +172,7 @@ function createAuthenticationService({
     }
 
     const lookup = await userRepository.findByEmail(validation.normalizedEmail);
+    console.log('[PersistenceDiagnostic] Normalized email lookup result for:', validation.normalizedEmail, 'Status:', lookup.ok ? 'FOUND' : lookup.error?.code);
     if (!lookup.ok) {
       return lookup.error.code === 'NOT_FOUND'
         ? authFailure('INVALID_CREDENTIALS')
@@ -161,11 +180,13 @@ function createAuthenticationService({
     }
     const user = lookup.data;
     if (user.accountStatus !== 'active') {
+      console.log('[PersistenceDiagnostic] Login user not active:', user.accountStatus);
       return authFailure('INVALID_CREDENTIALS');
     }
 
     const stored = await credentialStore.read(user.id);
     if (!stored.ok || !stored.found) {
+      console.log('[PersistenceDiagnostic] Credential read failed during login:', { ok: stored.ok, found: stored.found, code: stored.code });
       return stored.code === 'CREDENTIAL_STORE_UNAVAILABLE'
         ? authFailure('CREDENTIAL_STORE_UNAVAILABLE')
         : authFailure('INVALID_CREDENTIALS');
@@ -178,6 +199,7 @@ function createAuthenticationService({
         stored.credential,
       );
     } catch (error) {
+      console.log('[PersistenceDiagnostic] Credential verification threw error:', error.code || error.message);
       if (
         error instanceof CredentialCryptoError &&
         error.code === 'AUTH_CONFIGURATION_REQUIRED'
@@ -186,7 +208,10 @@ function createAuthenticationService({
       }
       return authFailure('INVALID_CREDENTIALS');
     }
-    if (!verified) return authFailure('INVALID_CREDENTIALS');
+    if (!verified) {
+      console.log('[PersistenceDiagnostic] Credential verification returned false.');
+      return authFailure('INVALID_CREDENTIALS');
+    }
 
     const current = await userRepository.getById(user.id);
     if (!current.ok) return fromStorage(current);
@@ -212,6 +237,18 @@ function createAuthenticationService({
     };
     const saved = await storage.writeValue(STORAGE_KEYS.session, session);
     if (!saved.ok) return fromStorage(saved);
+
+    try {
+      const activityService = createActivityService({ storage });
+      await activityService.record(
+        'USER_LOGIN',
+        `User logged in: ${current.data.emailNormalized}`,
+        current.data.id,
+        current.data.fullName,
+        current.data.id,
+      );
+    } catch (_e) {}
+
     return authSuccess({ state: 'authenticated', user: current.data });
   }
 

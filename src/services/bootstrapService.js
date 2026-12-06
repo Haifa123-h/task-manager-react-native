@@ -5,6 +5,7 @@ const { validateUserCollection } = require('../database/entityValidators');
 const { authFailure, authSuccess, fromStorage } = require('./authResults');
 const { validateAccountFields } = require('./authValidation');
 const { CredentialCryptoError } = require('./credentialCrypto');
+const { createActivityService } = require('./activityService');
 
 function createBootstrapService({
   storage,
@@ -168,6 +169,18 @@ function createBootstrapService({
       session,
     );
     if (!sessionResult.ok) return authFailure('SESSION_CREATION_FAILED');
+
+    try {
+      const activityService = createActivityService({ storage });
+      await activityService.record(
+        'ADMINISTRATOR_BOOTSTRAP',
+        `Device administrator account created: ${user.emailNormalized}`,
+        user.id,
+        user.fullName,
+        user.id,
+      );
+    } catch (_e) {}
+
     return authSuccess({ state: 'authenticated', user });
   }
 

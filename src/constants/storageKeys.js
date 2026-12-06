@@ -9,6 +9,8 @@ const STORAGE_KEYS = Object.freeze({
   reminders: `${STORAGE_NAMESPACE}reminders:v1`,
   session: `${STORAGE_NAMESPACE}session:v1`,
   bootstrap: `${STORAGE_NAMESPACE}bootstrap:v1`,
+  activities: `${STORAGE_NAMESPACE}activities:v1`,
+  notifications: `${STORAGE_NAMESPACE}notifications:v1`,
   journal: `${STORAGE_NAMESPACE}operation:v1`,
 });
 
@@ -18,6 +20,8 @@ const COLLECTION_KEYS = Object.freeze([
   STORAGE_KEYS.projects,
   STORAGE_KEYS.tasks,
   STORAGE_KEYS.reminders,
+  STORAGE_KEYS.activities,
+  STORAGE_KEYS.notifications,
 ]);
 
 const ALL_STORAGE_KEYS = Object.freeze(Object.values(STORAGE_KEYS));

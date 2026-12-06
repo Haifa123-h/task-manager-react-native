@@ -14,11 +14,17 @@ import { useAuth } from '../context/AuthProvider';
 
 export default function WelcomeScreen({ navigation }) {
   const { height } = useWindowDimensions();
-  const { error } = useAuth();
+  const { error, status } = useAuth();
   const illustrationHeight = Math.min(250, Math.max(180, height * 0.28));
 
-  const handleCreateAccount = () => {
-    navigation.navigate('Register');
+  const isBootstrapRequired = status === 'bootstrapRequired';
+
+  const handlePrimaryAction = () => {
+    if (isBootstrapRequired) {
+      navigation.navigate('AdministratorSetup');
+    } else {
+      navigation.navigate('Register');
+    }
   };
 
   const handleLogIn = () => {
@@ -40,7 +46,9 @@ export default function WelcomeScreen({ navigation }) {
             Achieve Your Goals.{'\n'}Effortlessly.
           </Text>
           <Text style={styles.description}>
-            Your simple path to organized productivity and peace of mind.
+            {isBootstrapRequired
+              ? 'First-time setup: Create the device administrator account to begin.'
+              : 'Your simple path to organized productivity and peace of mind.'}
           </Text>
         </View>
         {error ? (
@@ -51,20 +59,28 @@ export default function WelcomeScreen({ navigation }) {
 
         <View style={styles.footer}>
           <PrimaryButton
-            title="Create Account"
-            onPress={handleCreateAccount}
+            title={isBootstrapRequired ? 'Set Up Administrator' : 'Create Account'}
+            onPress={handlePrimaryAction}
           />
-          <View style={styles.loginRow}>
-            <Text style={styles.loginPrompt}>Already have an account? </Text>
-            <Pressable
-              accessibilityLabel="Log in to your account"
-              accessibilityRole="button"
-              hitSlop={8}
-              onPress={handleLogIn}
-            >
-              <Text style={styles.loginAction}>Log In</Text>
-            </Pressable>
-          </View>
+          {!isBootstrapRequired ? (
+            <View style={styles.loginRow}>
+              <Text style={styles.loginPrompt}>Already have an account? </Text>
+              <Pressable
+                accessibilityLabel="Log in to your account"
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={handleLogIn}
+              >
+                <Text style={styles.loginAction}>Log In</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={styles.setupNoteContainer}>
+              <Text style={styles.setupNote}>
+                Initial device setup requires an administrator account.
+              </Text>
+            </View>
+          )}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -124,6 +140,15 @@ const styles = StyleSheet.create({
     color: '#2876C7',
     fontSize: 14,
     fontWeight: '700',
+  },
+  setupNoteContainer: {
+    alignItems: 'center',
+    marginTop: 16,
+  },
+  setupNote: {
+    color: '#65758B',
+    fontSize: 13,
+    textAlign: 'center',
   },
   error: {
     color: '#B42318',

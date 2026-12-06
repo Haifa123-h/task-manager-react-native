@@ -2,10 +2,11 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { StyleSheet, Text, View } from 'react-native';
 import PrimaryButton from '../components/PrimaryButton';
 import { useAuth } from '../context/AuthProvider';
+import AdministratorNavigator from './AdministratorNavigator';
 import AdministratorSetupScreen from '../screens/AdministratorSetupScreen';
-import AuthenticatedHomeScreen from '../screens/AuthenticatedHomeScreen';
 import LoginScreen from '../screens/LoginScreen';
 import RegisterScreen from '../screens/RegisterScreen';
+import UserDashboardScreen from '../screens/UserDashboardScreen';
 import WelcomeScreen from '../screens/WelcomeScreen';
 
 const Stack = createNativeStackNavigator();
@@ -23,17 +24,26 @@ function StartupScreen({ error, onRetry }) {
 }
 
 export default function RootNavigator() {
-  const { error, initialize, status, user } = useAuth();
+  const { error, initialize, logout, status, user } = useAuth();
 
   if (status === 'loading' || status === 'error') {
     return <StartupScreen error={status === 'error' ? error : null} onRetry={initialize} />;
   }
-  if (status === 'bootstrapRequired') return <AdministratorSetupScreen />;
   if (status === 'authenticated') {
+    if (user && user.role === 'ADMINISTRATOR') {
+      return <AdministratorNavigator />;
+    }
+    if (user && user.role === 'USER') {
+      return <UserDashboardScreen />;
+    }
     return (
-      <AuthenticatedHomeScreen
-        administrator={user && user.role === 'ADMINISTRATOR'}
-      />
+      <View style={styles.startup}>
+        <Text style={styles.title}>Role Verification Failed</Text>
+        <Text accessibilityLiveRegion="polite" style={styles.message}>
+          Unexpected or missing account role. Access is restricted. Please sign out and log in again.
+        </Text>
+        <PrimaryButton onPress={logout} title="Sign Out" />
+      </View>
     );
   }
 
@@ -45,6 +55,7 @@ export default function RootNavigator() {
       <Stack.Screen name="Welcome" component={WelcomeScreen} />
       <Stack.Screen name="Login" component={LoginScreen} />
       <Stack.Screen name="Register" component={RegisterScreen} />
+      <Stack.Screen name="AdministratorSetup" component={AdministratorSetupScreen} />
     </Stack.Navigator>
   );
 }
