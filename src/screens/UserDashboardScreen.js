@@ -50,23 +50,23 @@ export default function UserDashboardScreen() {
       ]);
 
       if (projResult.ok) {
-        const activeProjects = projResult.data.filter((p) => !p.deletedAt);
+        const activeProjects = projResult.data.filter((p) => p.deletedAt === null);
         setProjects(activeProjects);
       } else {
         setDashboardError(projResult.error?.message || 'Failed to load projects.');
       }
 
       if (taskResult.ok) {
-        const activeTasks = taskResult.data.filter((t) => !t.deletedAt);
+        const activeTasks = taskResult.data.filter((t) => t.deletedAt === null);
         // Sort tasks: overdue first, then upcoming deadlines, then others
         const now = new Date();
         const sortedTasks = [...activeTasks].sort((a, b) => {
-          const aCompleted = a.status === 'completed' || a.completedAt;
-          const bCompleted = b.status === 'completed' || b.completedAt;
+          const aCompleted = a.completion?.isCompleted || a.completion?.completedAt;
+          const bCompleted = b.completion?.isCompleted || b.completion?.completedAt;
           if (aCompleted !== bCompleted) return aCompleted ? 1 : -1;
 
-          const aDue = a.deadline ? new Date(a.deadline) : null;
-          const bDue = b.deadline ? new Date(b.deadline) : null;
+          const aDue = a.deadlineAt ? new Date(a.deadlineAt) : null;
+          const bDue = b.deadlineAt ? new Date(b.deadlineAt) : null;
           if (aDue && bDue) return aDue - bDue;
           if (aDue) return -1;
           if (bDue) return 1;
@@ -107,8 +107,8 @@ export default function UserDashboardScreen() {
         id: `proj-${Date.now()}`,
         ownerId: user.id,
         name: newProjectName.trim(),
-        description: newProjectDesc.trim(),
-        status: 'active',
+        description: newProjectDesc.trim() || null,
+        deletedAt: null,
         createdAt: now,
         updatedAt: now,
       };
@@ -137,6 +137,7 @@ export default function UserDashboardScreen() {
   const handleCreateTask = async () => {
     if (!newTaskTitle.trim()) {
       Alert.alert('Validation Error', 'Task title is required.');
+      return;
     }
     try {
       const taskRepo = createTaskRepository();
@@ -144,11 +145,18 @@ export default function UserDashboardScreen() {
       const newTask = {
         id: `task-${Date.now()}`,
         ownerId: user.id,
+        categoryId: 'default-category',
+        projectId: null,
         title: newTaskTitle.trim(),
-        description: newTaskDesc.trim(),
-        status: 'pending',
-        priority: 'medium',
-        completion: { history: [] },
+        description: newTaskDesc.trim() || null,
+        priority: 'Medium',
+        deadlineAt: null,
+        completion: {
+          isCompleted: false,
+          completedAt: null,
+          history: [],
+        },
+        deletedAt: null,
         createdAt: now,
         updatedAt: now,
       };
@@ -175,45 +183,46 @@ export default function UserDashboardScreen() {
   };
 
   const handleToggleTaskStatus = async (task) => {
-    const isCompleted = task.status === 'completed' || task.completedAt;
-    const nextStatus = isCompleted ? 'pending' : 'completed';
+    const isCompleted = task.completion?.isCompleted || task.completion?.completedAt;
+    const nextCompleted = !isCompleted;
     const now = new Date().toISOString();
     try {
       const taskRepo = createTaskRepository();
       const patch = {
-        status: nextStatus,
-        completedAt: nextStatus === 'completed' ? now : null,
-        updatedAt: now,
         completion: {
+          isCompleted: nextCompleted,
+          completedAt: nextCompleted ? now : null,
           history: [
             ...(task.completion?.history || []),
-            { state: nextStatus, timestamp: now },
+            { state: nextCompleted ? 'completed' : 'pending', timestamp: now },
           ],
         },
+        updatedAt: now,
       };
       const result = await taskRepo.update(task.id, patch);
       if (result.ok) {
         loadData();
+      } else {
+        Alert.alert('Error', result.error?.message || 'Failed to update task status.');
       }
-    } catch (_err) {
-      // Ignore
+    } catch (err) {
+      Alert.alert('Error', err.message || 'Failed to update task status.');
     }
   };
 
   // Metrics calculations
   const totalProjects = projects.length;
-  const activeProjects = projects.filter((p) => p.status === 'active').length;
-  const completedProjects = projects.filter((p) => p.status === 'completed').length;
+  const activeProjects = projects.length; // all non-deleted are active
 
   const totalTasks = tasks.length;
-  const completedTasks = tasks.filter((t) => t.status === 'completed' || t.completedAt).length;
-  const inProgressTasks = tasks.filter((t) => t.status === 'in_progress').length;
-  const pendingTasks = totalTasks - completedTasks - inProgressTasks;
+  const completedTasks = tasks.filter((t) => t.completion?.isCompleted || t.completion?.completedAt).length;
+  const pendingTasks = totalTasks - completedTasks;
 
   const now = new Date();
   const overdueTasksCount = tasks.filter((t) => {
-    if (t.status === 'completed' || t.completedAt) return false;
-    if (t.deadline) return new Date(t.deadline) < now;
+    const isCompleted = t.completion?.isCompleted || t.completion?.completedAt;
+    if (isCompleted) return false;
+    if (t.deadlineAt) return new Date(t.deadlineAt) < now;
     return false;
   }).length;
 
@@ -281,7 +290,7 @@ export default function UserDashboardScreen() {
           <View style={styles.metricsContainer}>
             <View style={styles.metricCard}>
               <Text style={styles.metricValue}>{totalProjects}</Text>
-              <Text style={styles.metricLabel}>Projects ({activeProjects} Active)</Text>
+              <Text style={styles.metricLabel}>Projects</Text>
             </View>
             <View style={styles.metricCard}>
               <Text style={[styles.metricValue, styles.completedText]}>{completedTasks}/{totalTasks}</Text>
@@ -321,16 +330,11 @@ export default function UserDashboardScreen() {
                   <View style={styles.cardHeader}>
                     <Text style={styles.cardTitle}>{proj.name}</Text>
                     <View style={styles.statusChip}>
-                      <Text style={styles.statusChipText}>{proj.status}</Text>
+                      <Text style={styles.statusChipText}>Active</Text>
                     </View>
                   </View>
                   {proj.description ? (
                     <Text style={styles.cardDescription}>{proj.description}</Text>
-                  ) : null}
-                  {proj.deadline ? (
-                    <Text style={styles.cardDeadline}>
-                      Due: {new Date(proj.deadline).toLocaleDateString()}
-                    </Text>
                   ) : null}
                 </View>
               ))}
@@ -353,9 +357,9 @@ export default function UserDashboardScreen() {
           ) : (
             <View style={styles.listContainer}>
               {tasks.map((task) => {
-                const isCompleted = task.status === 'completed' || task.completedAt;
+                const isCompleted = task.completion?.isCompleted || task.completion?.completedAt;
                 const isOverdue =
-                  !isCompleted && task.deadline && new Date(task.deadline) < now;
+                  !isCompleted && task.deadlineAt && new Date(task.deadlineAt) < now;
                 return (
                   <View
                     key={task.id}
@@ -383,7 +387,7 @@ export default function UserDashboardScreen() {
                         </Text>
                       ) : null}
                       <View style={styles.taskMetaRow}>
-                        {task.deadline ? (
+                        {task.deadlineAt ? (
                           <Text
                             style={[
                               styles.taskDate,
@@ -391,7 +395,7 @@ export default function UserDashboardScreen() {
                             ]}
                           >
                             {isOverdue ? '⚠️ Overdue: ' : 'Due: '}
-                            {new Date(task.deadline).toLocaleDateString()}
+                            {new Date(task.deadlineAt).toLocaleDateString()}
                           </Text>
                         ) : null}
                         <View
@@ -722,11 +726,7 @@ const styles = StyleSheet.create({
   cardDescription: {
     color: '#475569',
     fontSize: 13,
-    marginBottom: 8,
-  },
-  cardDeadline: {
-    color: '#64748B',
-    fontSize: 11,
+    marginBottom: 4,
   },
   taskCard: {
     alignItems: 'center',
