@@ -76,23 +76,30 @@ function createSecureCredentialStore(adapter) {
     let raw;
     try {
       raw = await adapter.getItemAsync(credentialKey(userId));
-    } catch (_error) {
+    } catch (error) {
+      console.log('[AuthDiagnostic] SecureStore getItemAsync error:', error.message);
       return { ok: false, code: 'CREDENTIAL_STORE_UNAVAILABLE' };
     }
-    if (raw === null) return { ok: true, found: false, credential: null };
+    if (raw === null) {
+      console.log('[AuthDiagnostic] SecureStore item found: null for userId:', userId);
+      return { ok: true, found: false, credential: null };
+    }
     if (typeof raw !== 'string') {
+      console.log('[AuthDiagnostic] SecureStore item not a string:', typeof raw);
       return { ok: false, code: 'INVALID_CREDENTIAL' };
     }
     try {
       const credential = JSON.parse(raw);
-      if (
-        !isPlainObject(credential) ||
-        !validateCredential(credential, userId, credential.operationId)
-      ) {
+      const valid =
+        isPlainObject(credential) &&
+        validateCredential(credential, userId, credential.operationId);
+      console.log('[AuthDiagnostic] SecureStore item parsed, valid credential:', valid);
+      if (!valid) {
         return { ok: false, code: 'INVALID_CREDENTIAL' };
       }
       return { ok: true, found: true, credential };
-    } catch (_error) {
+    } catch (error) {
+      console.log('[AuthDiagnostic] SecureStore JSON parse error:', error.message);
       return { ok: false, code: 'INVALID_CREDENTIAL' };
     }
   }

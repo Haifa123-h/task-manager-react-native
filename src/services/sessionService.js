@@ -1,6 +1,7 @@
 const { ROLES } = require('../constants/roles');
 const { STORAGE_KEYS } = require('../constants/storageKeys');
 const { authFailure, authSuccess, fromStorage } = require('./authResults');
+const { createActivityService } = require('./activityService');
 
 function createSessionService({
   storage,
@@ -63,6 +64,19 @@ function createSessionService({
   async function logout() {
     const result = await storage.removeValue(STORAGE_KEYS.session);
     if (!result.ok) return fromStorage(result);
+
+    const allUsersResult = await userRepository.getAll();
+    const userCount = allUsersResult.ok ? allUsersResult.data.length : 'unknown';
+    console.log('[PersistenceDiagnostic] User record count after logout:', userCount);
+
+    try {
+      const activityService = createActivityService({ storage });
+      await activityService.record(
+        'USER_LOGOUT',
+        'User signed out',
+      );
+    } catch (_e) {}
+
     return authSuccess({ state: 'signedOut', user: null });
   }
 
